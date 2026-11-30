@@ -13,6 +13,7 @@
  */
 require_once __DIR__ . '/../app/Growatt.php';
 require_once __DIR__ . '/../app/SincronizadorGrowatt.php';
+require_once __DIR__ . '/../app/MonitorInversores.php';
 
 class SincronizadorInversores
 {
@@ -61,8 +62,18 @@ class SincronizadorInversores
                 $r = ['dias' => 0, 'usinas' => 0, 'erros' => [$e->getMessage()]];
             }
 
+            // Monitoramento de segurança: alarmes e telemetria dos inversores
+            try {
+                $m = (new MonitorInversores($this->pdo, $this->cfg))->executar();
+            } catch (Throwable $e) {
+                $m = ['inversores' => 0, 'eventos' => 0, 'leituras' => 0, 'erros' => [$e->getMessage()]];
+            }
+            $r['monitoramento'] = $m;
+
             $msg = $r['erros'] ? implode(' | ', $r['erros'])
                 : $r['dias'] . ' dia(s) gravado(s) de ' . $r['usinas'] . ' usina(s)';
+            $msg .= sprintf('; monitor: %d inversor(es), %d leitura(s), %d evento(s) novo(s)%s',
+                $m['inversores'], $m['leituras'], $m['eventos'], $m['erros'] ? ' — ' . implode(' | ', $m['erros']) : '');
             $this->pdo->prepare('UPDATE sincronizacoes SET finalizado_em = ?, sucesso = ?, dias_gravados = ?, mensagem = ? WHERE id = ?')
                 ->execute([gmdate('Y-m-d H:i:s'), $r['erros'] ? 0 : 1, $r['dias'], mb_substr($msg, 0, 255), $id]);
             return $r + ['mensagem' => $msg];

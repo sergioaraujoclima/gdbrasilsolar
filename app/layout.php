@@ -13,6 +13,7 @@ function painel_inicio(string $titulo, string $secao): void
         'faturas'   => ['/painel/faturas.php', 'Faturas'],
         'creditos'  => ['/painel/creditos.php', 'Créditos'],
         'rateios'   => ['/painel/rateios.php', 'Rateios de crédito'],
+        'monitoramento' => ['/painel/monitoramento.php', 'Segurança e alertas'],
     ];
     if ($u['papel'] === 'admin') {
         $pendentes = (int) db()->query("SELECT COUNT(*) FROM usuarios WHERE status = 'pendente'")->fetchColumn();
@@ -31,7 +32,7 @@ function painel_inicio(string $titulo, string $secao): void
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/assets/css/base.css?v=1">
-<link rel="stylesheet" href="/assets/css/painel.css?v=6">
+<link rel="stylesheet" href="/assets/css/painel.css?v=7">
 </head>
 <body class="painel">
 <aside class="lateral">
