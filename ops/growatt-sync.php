@@ -34,24 +34,19 @@ function diagnostico_monitor(array $cfg): array
                   'tipos' => array_values(array_unique(array_map(fn ($d) => $d['type'] ?? '?', $devs)))]];
         foreach (array_slice($devs, 0, 2) as $n => $d) {
             $sn = (string) ($d['device_sn'] ?? '');
-            foreach (Growatt::ROTAS as $tipo => $rotas) {
-                foreach ($rotas as $rota) {
-                    usleep(800000);
-                    $p = ['device_sn' => $sn, 'max_sn' => $sn, 'page' => 1, 'perpage' => 5];
-                    if ($tipo === 'leituras') {
-                        $p += ['start_date' => $hoje, 'end_date' => $hoje];
-                    }
-                    $x = $api->get($rota, $p);
-                    $dt = $x['json']['data'] ?? null;
-                    $lista = is_array($dt) ? ($dt['datas'] ?? $dt['alarms'] ?? null) : null;
-                    $usina["inversor_$n"][$rota] = [
-                        'http' => $x['http'], 'erro' => $x['json']['error_code'] ?? '?',
-                        'msg' => mb_substr((string) ($x['json']['error_msg'] ?? ''), 0, 60),
-                        'campos' => is_array($dt) ? array_keys($dt) : null,
-                        'qtd' => is_array($lista) ? count($lista) : null,
-                        'campos_item' => is_array($lista) && $lista ? array_keys($lista[0]) : null,
-                    ];
-                }
+            foreach (Growatt::ROTAS as $tipo => $rota) {
+                usleep(1500000);
+                $x = $api->get($rota, ['device_sn' => $sn, 'page' => 1, 'perpage' => 5, 'date' => $hoje,
+                                       'start_date' => $hoje, 'end_date' => $hoje]);
+                $dt = $x['json']['data'] ?? null;
+                $lista = is_array($dt) ? ($dt['datas'] ?? $dt['alarms'] ?? null) : null;
+                $usina["inversor_$n"][$rota] = [
+                    'http' => $x['http'], 'erro' => $x['json']['error_code'] ?? '?',
+                    'msg' => mb_substr((string) ($x['json']['error_msg'] ?? ''), 0, 60),
+                    'campos' => is_array($dt) ? array_keys($dt) : null,
+                    'qtd' => is_array($lista) ? count($lista) : null,
+                    'campos_item' => $tipo === 'alarmes' && is_array($lista) && $lista ? array_keys($lista[0]) : null,
+                ];
             }
         }
         $saida[] = $usina;

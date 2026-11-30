@@ -118,76 +118,38 @@ class Growatt
         return $d['devices'] ?? [];
     }
 
-    /**
-     * Tenta as rotas na ordem e devolve [rota, data] da primeira que responder.
-     * A Growatt tem rotas diferentes conforme a linha do inversor (comum ou MAX);
-     * quando uma recusa, tenta a próxima.
-     */
-    public function primeiraQueResponde(array $rotas, array $parametros): array
-    {
-        $ultimo = null;
-        foreach ($rotas as $rota) {
-            try {
-                return [$rota, $this->dados($rota, $parametros)];
-            } catch (GrowattErro $e) {
-                $ultimo = $e;
-                usleep(500000);
-            }
-        }
-        throw $ultimo ?? new GrowattErro('nenhuma rota informada');
-    }
-
-    /** Rotas a tentar para cada tipo de consulta (a primeira é a documentada para inversores comuns). */
+    /** Rotas de monitoramento (confirmadas pelo diagnóstico do deploy para a linha MAX). */
     public const ROTAS = [
-        'alarmes'  => ['device/inverter/alarm', 'device/max/max_alarm_data'],
-        'leituras' => ['device/inverter/data', 'device/max/max_data'],
-        'agora'    => ['device/inverter/last_new_data', 'device/max/max_last_data'],
+        'alarmes'  => 'device/inverter/alarm',
+        'leituras' => 'device/inverter/data',
     ];
 
-    private static function rotas(string $tipo, ?string $preferida): array
+    /** Log de alarmes do inversor em um dia (a API exige a data). */
+    public function alarmes(string $serie, string $data): array
     {
-        $rotas = self::ROTAS[$tipo];
-        if ($preferida && in_array($preferida, $rotas, true)) {
-            $rotas = array_values(array_unique([$preferida, ...$rotas]));
-        }
-        return $rotas;
-    }
-
-    /** Log de alarmes do inversor. Devolve [rota, lista de alarmes]. */
-    public function alarmes(string $serie, ?string $rotaPreferida = null): array
-    {
-        [$rota, $d] = $this->primeiraQueResponde(
-            self::rotas('alarmes', $rotaPreferida),
-            ['device_sn' => $serie, 'max_sn' => $serie, 'page' => 1, 'perpage' => 100]
-        );
-        return [$rota, $d['alarms'] ?? $d['datas'] ?? $d['alarm'] ?? []];
+        $d = $this->dados(self::ROTAS['alarmes'], [
+            'device_sn' => $serie, 'date' => $data, 'start_date' => $data, 'end_date' => $data,
+            'page' => 1, 'perpage' => 100,
+        ]);
+        return $d['alarms'] ?? $d['datas'] ?? [];
     }
 
     /**
-     * Telemetria de um dia (pontos de ~5 minutos). Percorre as páginas.
-     * Devolve [rota, lista de pontos].
+     * Telemetria de um dia (pontos de 5 minutos, com potência, tensões,
+     * frequência, status e códigos de aviso/falha). Percorre as páginas.
      */
-    public function leiturasDoDia(string $serie, string $data, ?string $rotaPreferida = null): array
+    public function leiturasDoDia(string $serie, string $data): array
     {
-        $param = ['device_sn' => $serie, 'max_sn' => $serie, 'start_date' => $data, 'end_date' => $data,
-                  'timezone_id' => 'America/Sao_Paulo', 'page' => 1, 'perpage' => 100];
-        [$rota, $d] = $this->primeiraQueResponde(self::rotas('leituras', $rotaPreferida), $param);
+        $param  = ['device_sn' => $serie, 'start_date' => $data, 'end_date' => $data,
+                   'timezone_id' => 'America/Sao_Paulo', 'page' => 1, 'perpage' => 100];
+        $d      = $this->dados(self::ROTAS['leituras'], $param);
         $pontos = $d['datas'] ?? [];
         for ($pagina = 2; $pagina <= 6 && count($d['datas'] ?? []) >= 100; $pagina++) {
-            usleep(800000);
-            $d      = $this->dados($rota, ['page' => $pagina] + $param);
+            usleep(1000000);
+            $d      = $this->dados(self::ROTAS['leituras'], ['page' => $pagina] + $param);
             $pontos = array_merge($pontos, $d['datas'] ?? []);
         }
-        return [$rota, $pontos];
-    }
-
-    /** Último dado em tempo real (status, código de aviso/falha). Devolve [rota, data]. */
-    public function agora(string $serie, ?string $rotaPreferida = null): array
-    {
-        return $this->primeiraQueResponde(
-            self::rotas('agora', $rotaPreferida),
-            ['device_sn' => $serie, 'max_sn' => $serie]
-        );
+        return $pontos;
     }
 }
 

@@ -62,11 +62,15 @@ class SincronizadorInversores
                 $r = ['dias' => 0, 'usinas' => 0, 'erros' => [$e->getMessage()]];
             }
 
-            // Monitoramento de segurança: alarmes e telemetria dos inversores
-            try {
-                $m = (new MonitorInversores($this->pdo, $this->cfg))->executar();
-            } catch (Throwable $e) {
-                $m = ['inversores' => 0, 'eventos' => 0, 'leituras' => 0, 'erros' => [$e->getMessage()]];
+            // Monitoramento de segurança: alarmes e telemetria dos inversores.
+            // No deploy fica de fora (tem passo próprio) para a chamada não passar do tempo da hospedagem.
+            $m = ['inversores' => 0, 'eventos' => 0, 'leituras' => 0, 'erros' => []];
+            if ($origem !== 'deploy') {
+                try {
+                    $m = (new MonitorInversores($this->pdo, $this->cfg))->executar();
+                } catch (Throwable $e) {
+                    $m['erros'][] = $e->getMessage();
+                }
             }
             $r['monitoramento'] = $m;
 
