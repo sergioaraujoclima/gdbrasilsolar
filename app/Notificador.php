@@ -8,6 +8,9 @@
  *   smtp_host, smtp_port, smtp_user, smtp_pass   SMTP autenticado (recomendado);
  *                      sem smtp_host usa a função mail() da hospedagem
  *   alerta_remetente   endereço do remetente (padrão: o smtp_user ou alertas@gdbrasilsolar.com.br)
+ *   whatsapp_meta_token, whatsapp_meta_phone_id, whatsapp_destinos   WhatsApp oficial (Cloud API da Meta):
+ *                      token permanente de usuário do sistema, ID do número remetente e números de destino
+ *                      (com país e DDD, separados por vírgula); whatsapp_template (padrão alerta_usina, pt_BR)
  *   whatsapp_telefone, whatsapp_apikey   WhatsApp pelo CallMeBot (gratuito, uso pessoal)
  *   alerta_webhook     URL que recebe um POST em JSON (ex.: um assistente de WhatsApp próprio)
  */
@@ -29,6 +32,17 @@ class Notificador
             } catch (Throwable $e) {
                 $r['email'] = 'erro: ' . $e->getMessage();
             }
+        }
+        if (!empty($this->cfg['whatsapp_meta_token']) && !empty($this->cfg['whatsapp_meta_phone_id'])) {
+            $falhas = [];
+            foreach (array_filter(array_map('trim', explode(',', (string) ($this->cfg['whatsapp_destinos'] ?? '')))) as $destino) {
+                try {
+                    $this->whatsappMeta($destino, $titulo, $texto);
+                } catch (Throwable $e) {
+                    $falhas[] = substr(preg_replace('/\D/', '', $destino), -4) . ': ' . $e->getMessage();
+                }
+            }
+            $r['whatsapp'] = $falhas ? 'erro: ' . implode('; ', $falhas) : 'ok';
         }
         if (!empty($this->cfg['whatsapp_telefone']) && !empty($this->cfg['whatsapp_apikey'])) {
             try {
@@ -152,6 +166,32 @@ class Notificador
         $this->http($url);
     }
 
+    /**
+     * WhatsApp oficial (Cloud API). Mensagem iniciada pela empresa exige modelo aprovado:
+     * o modelo "alerta_usina" (Utilidade, pt_BR) tem um texto fixo com uma variável {{1}},
+     * que recebe o alerta numa linha só (a Meta não aceita quebra de linha em variável).
+     */
+    private function whatsappMeta(string $destino, string $titulo, string $texto): void
+    {
+        $linha = preg_replace('/\s+/', ' ', str_replace('[GD Brasil Solar] ', '', $titulo) . ' — ' . $texto);
+        $linha = preg_replace('/ ?Painel: https?:\S+/', '', $linha);
+        $versao = (string) (($this->cfg['whatsapp_meta_versao'] ?? '') ?: 'v24.0');
+        $this->http(
+            rtrim((string) (($this->cfg['whatsapp_meta_base'] ?? '') ?: 'https://graph.facebook.com'), '/') . "/$versao/" . rawurlencode((string) $this->cfg['whatsapp_meta_phone_id']) . '/messages',
+            json_encode([
+                'messaging_product' => 'whatsapp',
+                'to'       => preg_replace('/\D/', '', $destino),
+                'type'     => 'template',
+                'template' => [
+                    'name'       => (string) (($this->cfg['whatsapp_template'] ?? '') ?: 'alerta_usina'),
+                    'language'   => ['code' => 'pt_BR'],
+                    'components' => [['type' => 'body', 'parameters' => [['type' => 'text', 'text' => mb_substr(trim($linha), 0, 900)]]]],
+                ],
+            ], JSON_UNESCAPED_UNICODE),
+            ['Authorization: Bearer ' . $this->cfg['whatsapp_meta_token']]
+        );
+    }
+
     private function webhook(string $titulo, string $texto): void
     {
         $this->http((string) $this->cfg['alerta_webhook'], json_encode(
@@ -159,20 +199,22 @@ class Notificador
         ));
     }
 
-    private function http(string $url, ?string $json = null): void
+    private function http(string $url, ?string $json = null, array $cabecalhos = []): void
     {
         $ch = curl_init($url);
         curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20]);
         if ($json !== null) {
             curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => $json,
-                CURLOPT_HTTPHEADER => ['Content-Type: application/json']]);
+                CURLOPT_HTTPHEADER => ['Content-Type: application/json', ...$cabecalhos]]);
         }
         $corpo = curl_exec($ch);
         $http  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $erro  = curl_error($ch);
         curl_close($ch);
         if ($corpo === false || $http >= 400) {
-            throw new RuntimeException("HTTP $http " . ($erro ?: mb_substr(strip_tags((string) $corpo), 0, 80)));
+            $j = json_decode((string) $corpo, true);
+            $msg = $j['error']['message'] ?? mb_substr(strip_tags((string) $corpo), 0, 80);
+            throw new RuntimeException("HTTP $http " . ($erro ?: $msg));
         }
     }
 }

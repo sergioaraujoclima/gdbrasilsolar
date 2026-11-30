@@ -40,6 +40,9 @@ jobs:
         WHATSAPP_TELEFONE: ${{ secrets.WHATSAPP_TELEFONE }}
         WHATSAPP_APIKEY: ${{ secrets.WHATSAPP_APIKEY }}
         ALERTA_WEBHOOK: ${{ secrets.ALERTA_WEBHOOK }}
+        WHATSAPP_META_TOKEN: ${{ secrets.WHATSAPP_META_TOKEN }}
+        WHATSAPP_META_PHONE_ID: ${{ secrets.WHATSAPP_META_PHONE_ID }}
+        WHATSAPP_DESTINOS: ${{ secrets.WHATSAPP_DESTINOS }}
       run: |
         php -r '
           $cfg = [
@@ -58,6 +61,9 @@ jobs:
             "whatsapp_telefone" => (string) getenv("WHATSAPP_TELEFONE"),
             "whatsapp_apikey"   => (string) getenv("WHATSAPP_APIKEY"),
             "alerta_webhook"    => (string) getenv("ALERTA_WEBHOOK"),
+            "whatsapp_meta_token"    => (string) getenv("WHATSAPP_META_TOKEN"),
+            "whatsapp_meta_phone_id" => (string) getenv("WHATSAPP_META_PHONE_ID"),
+            "whatsapp_destinos"      => (string) getenv("WHATSAPP_DESTINOS"),
           ];
           file_put_contents("config/config.php", "<?php\nreturn " . var_export($cfg, true) . ";\n");
         '
