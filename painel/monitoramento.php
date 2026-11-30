@@ -96,8 +96,103 @@ if ($invGrafico) {
     $s->execute([$invGrafico, $dia, $dia]);
     $quedasDia = $s->fetchAll();
 }
-
 $rotuloCategoria = ['rede' => 'Rede da distribuidora', 'cc' => 'Painéis / aterramento', 'interno' => 'Interno do inversor', 'outro' => 'A investigar'];
+$indDia = MonitorInversores::indicadoresTensao($leituras);
+
+// Resumo diário por inversor: geração, tempo parado em pleno sol e indicadores de tensão
+$diario = [];
+if ($ids) {
+    $marc = implode(',', array_fill(0, count($ids), '?'));
+    $s = db()->prepare(
+        "SELECT inversor_id, momento, potencia_w, tensao_1, tensao_2, tensao_3, frequencia, energia_dia_kwh
+         FROM inversor_leituras WHERE inversor_id IN ($marc) AND momento >= ? ORDER BY inversor_id, momento"
+    );
+    $s->execute([...$ids, $desde]);
+    $grupos = [];
+    foreach ($s as $l) {
+        $grupos[$l['inversor_id'] . '|' . substr($l['momento'], 0, 10)][] = $l;
+    }
+    $quedasPorDia = [];
+    foreach ($eventos as $ev) {
+        if ($ev['codigo'] === 'QUEDA') {
+            $k = $ev['inversor_id'] . '|' . substr($ev['inicio'], 0, 10);
+            $quedasPorDia[$k] = ($quedasPorDia[$k] ?? 0) + 1;
+        }
+    }
+    foreach ($grupos as $k => $ls) {
+        [$invId, $d] = explode('|', $k);
+        $pico = max(array_map(fn ($l) => (float) $l['potencia_w'], $ls));
+        $parado = 0;
+        foreach ($ls as $l) {
+            $h = substr($l['momento'], 11, 5);
+            if ($pico >= 1000 && $h >= '08:00' && $h <= '16:30' && (float) $l['potencia_w'] < 0.05 * $pico) {
+                $parado += 5;
+            }
+        }
+        $energias = array_filter(array_map(fn ($l) => $l['energia_dia_kwh'], $ls), fn ($x) => $x !== null);
+        $diario[] = ['inversor_id' => (int) $invId, 'dia' => $d, 'energia' => $energias ? max($energias) : null,
+                     'pico_kw' => $pico / 1000, 'min_parado' => $parado, 'quedas' => $quedasPorDia[$k] ?? 0]
+                  + MonitorInversores::indicadoresTensao($ls);
+    }
+    usort($diario, fn ($a, $b) => [$b['dia'], $a['inversor_id']] <=> [$a['dia'], $b['inversor_id']]);
+}
+
+// Para cada queda: outra usina caiu no mesmo horário (±10 min)? Se sim, o problema é da rede
+// da região; se só esta caiu, aponta para algo local (partida da bomba, quadro, inversor).
+$quedasTodas = [];
+try {
+    $params = [$desde];
+    $s = db()->prepare(
+        "SELECT e.inversor_id, e.inicio, u.nome AS usina FROM inversor_eventos e
+         JOIN inversores v ON v.id = e.inversor_id JOIN usinas u ON u.id = v.usina_id
+         WHERE e.codigo = 'QUEDA' AND e.inicio >= ?" . filtro_empresa('u', $params)
+    );
+    $s->execute($params);
+    $quedasTodas = $s->fetchAll();
+} catch (PDOException $e) {
+}
+$caiuJunto = function (array $ev) use ($quedasTodas): array {
+    $t = strtotime($ev['inicio']);
+    $outras = [];
+    foreach ($quedasTodas as $q) {
+        if ((int) $q['inversor_id'] !== (int) $ev['inversor_id'] && abs(strtotime($q['inicio']) - $t) <= 600) {
+            $outras[$q['usina']] = true;
+        }
+    }
+    return array_keys($outras);
+};
+$multiInversor = count(array_unique(array_column($quedasTodas, 'inversor_id'))) > 1 || count($ids) > 1;
+
+// Exportação para planilha (eletricista, Neoenergia)
+if (in_array($_GET['csv'] ?? '', ['eventos', 'diario'], true)) {
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="monitoramento-' . $_GET['csv'] . '-' . $hoje . '.csv"');
+    $out = fopen('php://output', 'w');
+    fwrite($out, "\xEF\xBB\xBF");
+    $br = fn ($v, $c = 1) => $v === null ? '' : number_format((float) $v, $c, ',', '');
+    if ($_GET['csv'] === 'eventos') {
+        fputcsv($out, ['Início', 'Fim', 'Usina', 'Inversor', 'Origem', 'Código', 'Descrição', 'Causa provável',
+                       'Tensão mín (V)', 'Tensão máx (V)', 'Freq mín (Hz)', 'Freq máx (Hz)', 'Desequilíbrio máx (%)', 'Outras usinas que caíram junto'], ';');
+        foreach ($eventos as $ev) {
+            $det = json_decode((string) $ev['detalhes'], true) ?: [];
+            $v = $porId[$ev['inversor_id']] ?? [];
+            fputcsv($out, [$ev['inicio'], $ev['fim'], $v['usina'] ?? '', $v['numero_serie'] ?? '', $ev['origem'], $ev['codigo'],
+                $ev['descricao'], $rotuloCategoria[$ev['categoria'] === 'outro' && $ev['codigo'] === 'QUEDA' && $caiuJunto($ev) ? 'rede' : $ev['categoria']] ?? $ev['categoria'],
+                $br($det['tensao_min'] ?? null), $br($det['tensao_max'] ?? null), $br($det['freq_min'] ?? null, 2), $br($det['freq_max'] ?? null, 2),
+                $br($det['desequilibrio_max'] ?? null), $ev['codigo'] === 'QUEDA' ? implode(', ', $caiuJunto($ev)) : ''], ';');
+        }
+    } else {
+        fputcsv($out, ['Dia', 'Usina', 'Inversor', 'Geração (kWh)', 'Pico (kW)', 'Parado em pleno sol (min)', 'Quedas',
+                       'Tensão mín (V)', 'Tensão máx (V)', 'DRP (%)', 'DRC (%)', 'Desequilíbrio máx (%)', 'Leituras'], ';');
+        foreach ($diario as $r) {
+            $v = $porId[$r['inversor_id']] ?? [];
+            fputcsv($out, [$r['dia'], $v['usina'] ?? '', $v['numero_serie'] ?? '', $br($r['energia']), $br($r['pico_kw']), $r['min_parado'],
+                $r['quedas'], $br($r['v_min']), $br($r['v_max']), $br($r['drp'], 2), $br($r['drc'], 2), $br($r['deseq_max']), $r['leituras']], ';');
+        }
+    }
+    exit;
+}
+
 $nomeInv = fn (array $v) => $v['usina'] . ' · ' . ($v['modelo'] ?: 'Inversor') . ' ' . $v['numero_serie'];
 
 $url = fn (array $mudar = []) => '/painel/monitoramento.php?' . http_build_query(array_filter(
@@ -144,7 +239,7 @@ painel_inicio('Segurança e alertas', 'monitoramento');
   <div class="indicador">
     <div class="rotulo">Tensão em <?= data_br($dia) ?></div>
     <div class="valor"><?= $vMin !== null ? num($vMin) . '–' . num($vMax) . ' <small>V</small>' : '–' ?></div>
-    <div class="nota"><?= $tensoes ? ($foraFaixa ? "$foraFaixa leitura(s) fora da faixa adequada" : 'Tudo na faixa adequada')
+    <div class="nota"><?= $indDia['leituras'] ? 'Fora da faixa adequada: ' . num($indDia['drp'] + $indDia['drc'], 1) . '% do tempo'
         . " ({$faixa['adequada'][0]}–{$faixa['adequada'][1]} V)" : 'Sem leituras' ?></div>
   </div>
 </div>
@@ -193,13 +288,43 @@ painel_inicio('Segurança e alertas', 'monitoramento');
   <?php endif; ?>
 </div>
 
+<h2>Resumo por dia</h2>
+<div class="bloco rolagem">
+<?php if (!$diario): ?>
+  <p class="vazio">Sem telemetria no período.</p>
+<?php else: ?>
+  <table>
+    <thead><tr><th>Dia</th><th>Usina</th><th class="n">Geração (kWh)</th><th class="n">Pico (kW)</th><th class="n">Parado em pleno sol</th>
+      <th class="n">Quedas</th><th class="n">Tensão (V)</th><th class="n">DRP</th><th class="n">DRC</th><th class="n">Desequilíbrio máx.</th></tr></thead>
+    <tbody>
+    <?php foreach ($diario as $r): $v = $porId[$r['inversor_id']] ?? null; ?>
+      <tr>
+        <td><a href="<?= e($url(['dia' => $r['dia'], 'inv' => $r['inversor_id']])) ?>"><?= data_br($r['dia']) ?></a></td>
+        <td><?= $v ? e($v['usina']) : '–' ?></td>
+        <td class="n"><?= num($r['energia'], 1) ?></td>
+        <td class="n"><?= num($r['pico_kw'], 1) ?></td>
+        <td class="n"><?= $r['min_parado'] ? $r['min_parado'] . ' min' : '–' ?></td>
+        <td class="n"><?= $r['quedas'] ?: '–' ?></td>
+        <td class="n"><?= $r['v_min'] !== null ? num($r['v_min']) . '–' . num($r['v_max']) : '–' ?></td>
+        <td class="n<?= ($r['drp'] ?? 0) > 3 ? ' fora' : '' ?>"><?= $r['drp'] !== null ? num($r['drp'], 1) . '%' : '–' ?></td>
+        <td class="n<?= ($r['drc'] ?? 0) > 0.5 ? ' fora' : '' ?>"><?= $r['drc'] !== null ? num($r['drc'], 1) . '%' : '–' ?></td>
+        <td class="n<?= ($r['deseq_max'] ?? 0) > MonitorInversores::LIMITE_DESEQUILIBRIO ? ' fora' : '' ?>"><?= $r['deseq_max'] !== null ? num($r['deseq_max'], 1) . '%' : '–' ?></td>
+      </tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <p class="nota">DRP e DRC: % das leituras com tensão na faixa precária e crítica do PRODIST (referências da ANEEL: 3% e 0,5%). É uma estimativa com as leituras de 5 minutos do inversor, útil para pedir à Neoenergia a medição oficial.
+    <a href="<?= e($url(['csv' => 'diario'])) ?>">Baixar planilha (CSV)</a></p>
+<?php endif; ?>
+</div>
+
 <h2>Eventos dos últimos <?= $periodo ?> dias</h2>
 <div class="bloco rolagem">
 <?php if (!$eventos): ?>
   <p class="vazio">Nenhum evento no período.</p>
 <?php else: ?>
   <table>
-    <thead><tr><th>Início</th><th>Duração</th><th>Equipamento</th><th>Origem</th><th>Ocorrência</th><th>Causa provável</th><th class="n">Tensão na hora (V)</th></tr></thead>
+    <thead><tr><th>Início</th><th>Duração</th><th>Equipamento</th><th>Origem</th><th>Ocorrência</th><th>Causa provável</th><th class="n">Tensão na hora (V)</th><?php if ($multiInversor): ?><th>Outra usina caiu junto?</th><?php endif; ?></tr></thead>
     <tbody>
     <?php foreach ($eventos as $ev):
         $det = json_decode((string) $ev['detalhes'], true) ?: [];
@@ -214,13 +339,18 @@ painel_inicio('Segurança e alertas', 'monitoramento');
         <td><?= $ev['origem'] === 'fabricante' ? '<strong>' . e($ev['codigo']) . '</strong> ' : '' ?><?= e($ev['descricao'] ?? '') ?>
           <?php if (!empty($det['codigo_falha'])): ?><br><small>Inversor informou falha <?= e($det['codigo_falha']) ?></small>
           <?php elseif (!empty($det['codigo_aviso'])): ?><br><small>Inversor informou aviso <?= e($det['codigo_aviso']) ?></small><?php endif; ?></td>
-        <td><span class="etiqueta etiqueta-cat-<?= e($ev['categoria']) ?>"><?= e($rotuloCategoria[$ev['categoria']] ?? $ev['categoria']) ?></span></td>
+        <?php $cat = $ev['categoria'];
+              if ($cat === 'outro' && $ev['codigo'] === 'QUEDA' && $caiuJunto($ev)) { $cat = 'rede'; } // outra usina caiu junto: rede da região ?>
+        <td><span class="etiqueta etiqueta-cat-<?= e($cat) ?>"><?= e($rotuloCategoria[$cat] ?? $cat) ?></span></td>
         <td class="n"><?= isset($det['tensao_min']) && $det['tensao_min'] !== null ? num($det['tensao_min']) . '–' . num($det['tensao_max']) : '–' ?></td>
+        <?php if ($multiInversor): ?><td><?php if ($ev['codigo'] === 'QUEDA'): $j = $caiuJunto($ev); ?><?= $j ? 'Sim: ' . e(implode(', ', $j)) : 'Não, só esta' ?><?php endif; ?></td><?php endif; ?>
       </tr>
     <?php endforeach; ?>
     </tbody>
   </table>
- <p class="nota">Causa provável pelo padrão de códigos da Growatt: 2xx painéis/isolamento, 3xx rede, 4xx interno do inversor. "Rede da distribuidora" também aparece quando a tensão ou a frequência estavam fora da faixa na hora da queda.
+  <p class="nota"><a href="<?= e($url(['csv' => 'eventos'])) ?>">Baixar eventos (CSV)</a>.
+    Quando outra usina cai no mesmo horário, o problema é da rede da região; quando só esta cai, aponta para algo local (partida da bomba, quadro, inversor).</p>
+  <p class="nota">Causa provável pelo padrão de códigos da Growatt: 2xx painéis/isolamento, 3xx rede, 4xx interno do inversor. "Rede da distribuidora" também aparece quando a tensão ou a frequência estavam fora da faixa na hora da queda.
     "A investigar": queda sem alteração de tensão registrada — confira o log do inversor e o horário de partida da bomba.</p>
 <?php endif; ?>
 </div>

@@ -18,11 +18,19 @@ class MonitorInversores
 {
     private const FUSO = 'America/Sao_Paulo';
 
-    /** Faixas de tensão de leitura (PRODIST, Módulo 8) para 220/127 V. */
+    /**
+     * Faixas de tensão de leitura (PRODIST, Módulo 8). A chave é a tensão
+     * nominal do que o inversor mede: 380 (entre fases de 380/220 V), 220
+     * (fase-neutro de 380/220 V, ou entre fases de 220/127 V) e 127.
+     */
     public const FAIXAS = [
+        380 => ['adequada' => [350, 399], 'precaria' => [331, 403]],
         220 => ['adequada' => [202, 231], 'precaria' => [191, 233]],
         127 => ['adequada' => [117, 133], 'precaria' => [110, 135]],
     ];
+
+    /** Desequilíbrio de tensão acima disto (%) vira evento (referência do PRODIST para até 1 kV: 3%). */
+    public const LIMITE_DESEQUILIBRIO = 3.0;
 
     /** @var array<int, Growatt> */
     private array $clientes = [];
@@ -76,7 +84,8 @@ class MonitorInversores
         )->fetchAll();
 
         $s = $this->pdo->prepare(
-            'SELECT MAX(momento) FROM inversor_leituras WHERE inversor_id = ? AND momento >= ? AND momento < ? + INTERVAL 1 DAY'
+            'SELECT MAX(momento), SUM(status IS NULL), COUNT(*) FROM inversor_leituras
+             WHERE inversor_id = ? AND momento >= ? AND momento < ? + INTERVAL 1 DAY'
         );
         foreach ($inversores as $v) {
             if (microtime(true) - $inicio > $segundos) {
@@ -88,13 +97,15 @@ class MonitorInversores
             $serie = $v['numero_serie'];
 
             // Hoje sempre; os 3 dias anteriores só se ainda não estiverem completos
-            // (cobre os períodos em que ninguém abriu o painel)
+            // (cobre os períodos em que ninguém abriu o painel). Os dias refeitos
+            // têm os eventos de análise recalculados.
             $dias = [];
             for ($k = 3; $k >= 1; $k--) {
                 $dia = (new DateTimeImmutable($this->hoje()))->modify("-$k day")->format('Y-m-d');
                 $s->execute([$v['id'], $dia, $dia]);
-                $ultima = $s->fetchColumn();
-                if (!$ultima || substr($ultima, 11, 2) < '18') {
+                [$ultima, $semStatus, $total] = $s->fetch(PDO::FETCH_NUM) ?: [null, 0, 0];
+                // incompleto, ou gravado pela primeira versão (sem status e com campos trocados)
+                if (!$ultima || substr($ultima, 11, 2) < '18' || ($total > 0 && (int) $semStatus === (int) $total)) {
                     $dias[] = $dia;
                 }
             }
@@ -234,6 +245,19 @@ class MonitorInversores
         $s->execute([$inversorId, $dia, $dia]);
         $eventos = self::detectarEventos($s->fetchAll());
 
+        // A análise do dia é refeita do zero: apaga o que ela gerou antes
+        // (assim correções de regra e de dados valem para os dias refeitos)
+        $antes = $this->pdo->prepare(
+            "SELECT CONCAT(origem, '|', codigo, '|', inicio) FROM inversor_eventos
+             WHERE inversor_id = ? AND origem IN ('analise', 'telemetria') AND inicio >= ? AND inicio < ? + INTERVAL 1 DAY"
+        );
+        $antes->execute([$inversorId, $dia, $dia]);
+        $existiam = array_flip($antes->fetchAll(PDO::FETCH_COLUMN));
+        $this->pdo->prepare(
+            "DELETE FROM inversor_eventos
+             WHERE inversor_id = ? AND origem IN ('analise', 'telemetria') AND inicio >= ? AND inicio < ? + INTERVAL 1 DAY"
+        )->execute([$inversorId, $dia, $dia]);
+
         $ins = $this->pdo->prepare(
             "INSERT INTO inversor_eventos (inversor_id, origem, codigo, descricao, categoria, inicio, fim, situacao, detalhes)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -241,9 +265,10 @@ class MonitorInversores
         );
         $novos = 0;
         foreach ($eventos as $e) {
-            $ins->execute([$inversorId, $e['origem'] ?? 'analise', $e['codigo'], $e['descricao'], $e['categoria'], $e['inicio'], $e['fim'],
+            $origem = $e['origem'] ?? 'analise';
+            $ins->execute([$inversorId, $origem, $e['codigo'], $e['descricao'], $e['categoria'], $e['inicio'], $e['fim'],
                            $e['situacao'], json_encode($e['detalhes'], JSON_UNESCAPED_UNICODE)]);
-            $novos += $ins->rowCount() === 1 ? 1 : 0;
+            $novos += isset($existiam["$origem|{$e['codigo']}|{$e['inicio']}"]) ? 0 : 1;
         }
         return $novos;
     }
@@ -314,14 +339,15 @@ class MonitorInversores
         return 'outro';
     }
 
-    /** 220 ou 127 V, conforme o nível típico das leituras. */
+    /** 380, 220 ou 127 V, conforme o nível típico das leituras. */
     public static function tensaoNominal(array $tensoes): int
     {
         if (!$tensoes) {
             return 220;
         }
         sort($tensoes);
-        return $tensoes[intdiv(count($tensoes), 2)] > 170 ? 220 : 127;
+        $mediana = $tensoes[intdiv(count($tensoes), 2)];
+        return $mediana > 300 ? 380 : ($mediana > 170 ? 220 : 127);
     }
 
     /** adequada | precaria | critica, para uma tensão de leitura. */
@@ -379,8 +405,17 @@ class MonitorInversores
                     $freq[] = (float) $l['frequencia'];
                 }
             }
+            $deseq = null; $caida = false;
+            foreach ($leituras as $l) {
+                if (abs(strtotime($l['momento']) - $t0) <= 900) {
+                    $d = self::desequilibrio($l);
+                    $deseq = $d === null ? $deseq : max($deseq ?? 0, $d);
+                    $caida = $caida || self::faseCaida($l);
+                }
+            }
             return ['tensao_min' => $min, 'tensao_max' => $max,
-                    'freq_min' => $freq ? min($freq) : null, 'freq_max' => $freq ? max($freq) : null];
+                    'freq_min' => $freq ? min($freq) : null, 'freq_max' => $freq ? max($freq) : null,
+                    'desequilibrio_max' => $deseq !== null ? round($deseq, 2) : null, 'fase_caida' => $caida];
         };
 
         if ($pico >= 1000) {
@@ -409,7 +444,8 @@ class MonitorInversores
                 }
                 $rede = ($ctx['tensao_min'] !== null && self::faixaTensao($ctx['tensao_min'], $nominal) !== 'adequada')
                      || ($ctx['tensao_max'] !== null && self::faixaTensao($ctx['tensao_max'], $nominal) !== 'adequada')
-                     || ($ctx['freq_min'] !== null && ($ctx['freq_min'] < 59.5 || $ctx['freq_max'] > 60.5));
+                     || ($ctx['freq_min'] !== null && ($ctx['freq_min'] < 59.5 || $ctx['freq_max'] > 60.5))
+                     || $ctx['fase_caida'] || ($ctx['desequilibrio_max'] ?? 0) > self::LIMITE_DESEQUILIBRIO;
                 $minutos = $fim ? (int) round((strtotime($fim) - strtotime($leituras[$i]['momento'])) / 60) : null;
                 $eventos[] = [
                     'codigo'    => 'QUEDA',
@@ -442,6 +478,46 @@ class MonitorInversores
             if ($aberto) {
                 $eventos[] = self::eventoCodigo($aberto, $pref, $texto, null);
             }
+        }
+
+        // Desequilíbrio entre fases e fase caída (típico de elo fusível aberto)
+        foreach (self::trechos($leituras, fn ($l) => self::desequilibrio($l) !== null
+                && self::desequilibrio($l) > self::LIMITE_DESEQUILIBRIO) as [$a, $b]) {
+            $maior = 0.0; $caida = false; $fases = [];
+            for ($k = $a; $k <= $b; $k++) {
+                $maior = max($maior, self::desequilibrio($leituras[$k]));
+                foreach (self::faseCaida($leituras[$k]) as $f) {
+                    $caida = true;
+                    $fases[$f] = true;
+                }
+            }
+            $eventos[] = [
+                'codigo'    => $caida ? 'FALTA_FASE' : 'DESEQUILIBRIO',
+                'descricao' => $caida
+                    ? 'Fase com tensão muito abaixo das outras (' . implode(', ', array_keys($fases)) . '): possível elo aberto ou mau contato'
+                    : sprintf('Desequilíbrio de tensão entre fases de até %s%% (referência: %s%%)',
+                        number_format($maior, 1, ',', '.'), number_format(self::LIMITE_DESEQUILIBRIO, 0)),
+                'categoria' => 'rede',
+                'inicio'    => $leituras[$a]['momento'],
+                'fim'       => $leituras[$b]['momento'],
+                'situacao'  => $caida ? 'critica' : 'atencao',
+                'detalhes'  => ['desequilibrio_max' => round($maior, 2), 'fases_caidas' => array_keys($fases)],
+            ];
+        }
+
+        // Frequência fora de 59,5–60,5 Hz (o inversor desliga abaixo de 57,5 Hz e acima de 62 Hz)
+        foreach (self::trechos($leituras, fn ($l) => isset($l['frequencia']) && (float) $l['frequencia'] > 40
+                && ((float) $l['frequencia'] < 59.5 || (float) $l['frequencia'] > 60.5)) as [$a, $b]) {
+            $fs = array_map(fn ($k) => (float) $leituras[$k]['frequencia'], range($a, $b));
+            $eventos[] = [
+                'codigo'    => 'FREQUENCIA',
+                'descricao' => sprintf('Frequência da rede entre %s e %s Hz', number_format(min($fs), 2, ',', '.'), number_format(max($fs), 2, ',', '.')),
+                'categoria' => 'rede',
+                'inicio'    => $leituras[$a]['momento'],
+                'fim'       => $leituras[$b]['momento'],
+                'situacao'  => (min($fs) < 57.5 || max($fs) > 62) ? 'critica' : 'atencao',
+                'detalhes'  => ['freq_min' => min($fs), 'freq_max' => max($fs)],
+            ];
         }
 
         // Tensão crítica: agrupa pontos seguidos num só evento
@@ -479,6 +555,95 @@ class MonitorInversores
             }
         }
         return $eventos;
+    }
+
+    /** Desvio máximo de uma fase em relação à média das três (%), ou null sem as três tensões. */
+    public static function desequilibrio(array $l): ?float
+    {
+        $v = array_filter([$l['tensao_1'] ?? null, $l['tensao_2'] ?? null, $l['tensao_3'] ?? null],
+            fn ($x) => $x !== null && (float) $x > 50);
+        if (count($v) < 3) {
+            return null;
+        }
+        $v = array_map('floatval', $v);
+        $media = array_sum($v) / 3;
+        return max(array_map(fn ($x) => abs($x - $media), $v)) / $media * 100;
+    }
+
+    /** Fases com tensão abaixo de 70% da média das outras duas. */
+    public static function faseCaida(array $l): array
+    {
+        $fases = ['F1' => $l['tensao_1'] ?? null, 'F2' => $l['tensao_2'] ?? null, 'F3' => $l['tensao_3'] ?? null];
+        $caidas = [];
+        foreach ($fases as $f => $x) {
+            $outras = array_filter(array_diff_key($fases, [$f => 1]), fn ($y) => $y !== null && (float) $y > 50);
+            if ($x === null || count($outras) < 2) {
+                continue;
+            }
+            if ((float) $x < 0.7 * (array_sum(array_map('floatval', $outras)) / 2)) {
+                $caidas[] = $f;
+            }
+        }
+        return $caidas;
+    }
+
+    /** Trechos [primeiro índice, último índice] de leituras seguidas que atendem à condição. */
+    private static function trechos(array $leituras, callable $cond): array
+    {
+        $leituras = array_values($leituras);
+        $saida = [];
+        $ini = null;
+        foreach ($leituras as $i => $l) {
+            if ($cond($l)) {
+                $ini ??= $i;
+            } elseif ($ini !== null) {
+                $saida[] = [$ini, $i - 1];
+                $ini = null;
+            }
+        }
+        if ($ini !== null) {
+            $saida[] = [$ini, count($leituras) - 1];
+        }
+        return $saida;
+    }
+
+    /**
+     * Indicadores de tensão do dia, no espírito do PRODIST (Módulo 8):
+     * DRP = % das leituras na faixa precária, DRC = % na faixa crítica
+     * (limites de referência: DRP 3% e DRC 0,5%), mais mínimo/máximo e desequilíbrio.
+     * Aproximação com as leituras de 5 minutos do inversor, não substitui a medição oficial.
+     */
+    public static function indicadoresTensao(array $leituras): array
+    {
+        $tensoes = [];
+        foreach ($leituras as $l) {
+            foreach (['tensao_1', 'tensao_2', 'tensao_3'] as $c) {
+                if (isset($l[$c]) && (float) $l[$c] > 50) {
+                    $tensoes[] = (float) $l[$c];
+                }
+            }
+        }
+        if (!$tensoes) {
+            return ['nominal' => null, 'v_min' => null, 'v_max' => null, 'drp' => null, 'drc' => null, 'deseq_max' => null, 'leituras' => 0];
+        }
+        $nominal = self::tensaoNominal($tensoes);
+        $n = 0; $prec = 0; $crit = 0; $deseq = null;
+        foreach ($leituras as $l) {
+            $pior = 'adequada';
+            foreach (['tensao_1', 'tensao_2', 'tensao_3'] as $c) {
+                if (isset($l[$c]) && (float) $l[$c] > 50) {
+                    $f = self::faixaTensao((float) $l[$c], $nominal);
+                    $pior = $f === 'critica' || $pior === 'critica' ? 'critica' : ($f === 'precaria' ? 'precaria' : $pior);
+                }
+            }
+            $n++;
+            $prec += $pior === 'precaria' ? 1 : 0;
+            $crit += $pior === 'critica' ? 1 : 0;
+            $d = self::desequilibrio($l);
+            $deseq = $d === null ? $deseq : max($deseq ?? 0, $d);
+        }
+        return ['nominal' => $nominal, 'v_min' => min($tensoes), 'v_max' => max($tensoes),
+                'drp' => $prec / $n * 100, 'drc' => $crit / $n * 100, 'deseq_max' => $deseq, 'leituras' => $n];
     }
 
     private static function eventoCodigo(array $a, string $pref, string $texto, ?string $fim): array

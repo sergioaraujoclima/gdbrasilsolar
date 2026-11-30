@@ -136,3 +136,4 @@ tr.cancelada td.economia { color: var(--tinta-2); font-weight: 400; }
 .etiqueta-cat-cc { background: #fff0cc; color: #7a4b00; }
 .etiqueta-cat-interno { background: var(--ceu); color: var(--noite); }
 .etiqueta-cat-outro { background: #eef1f4; color: var(--tinta-2); }
+td.fora { color: #8c1d18; font-weight: 600; }
