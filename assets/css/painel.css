@@ -126,3 +126,13 @@ tr.atual td { background: #fff4d6; }
 /* Valor economizado com créditos */
 td.economia { color: var(--folha); font-weight: 600; }
 tr.cancelada td.economia { color: var(--tinta-2); font-weight: 400; }
+
+/* Segurança e alertas */
+.indicador-alerta.ativo { border-left: 6px solid var(--alerta); }
+.indicador-alerta.ativo .valor { color: var(--alerta); }
+.nota-erro { color: #8c1d18; }
+.bloco > .nota, .bloco .grafico + .nota { font-size: 0.88rem; color: var(--tinta-2); margin-top: 0.8rem; white-space: normal; }
+.etiqueta-cat-rede { background: #fbe9e7; color: #8c1d18; }
+.etiqueta-cat-cc { background: #fff0cc; color: #7a4b00; }
+.etiqueta-cat-interno { background: var(--ceu); color: var(--noite); }
+.etiqueta-cat-outro { background: #eef1f4; color: var(--tinta-2); }

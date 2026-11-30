@@ -165,6 +165,24 @@ jobs:
         done
         echo "::notice::Carga: $(jq -c '{concluido, usinas_detalhe}' hist.json | head -c 900)"
 
+    # Monitoramento de segurança: só roda com [monitor] na mensagem do commit.
+    # Cadastra os inversores, mostra quais rotas de alarme/telemetria a API aceita
+    # (só nomes de campos) e roda um ciclo de coleta.
+    - name: 🛡️ Monitoramento dos inversores
+      if: contains(github.event.head_commit.message, '[monitor]')
+      continue-on-error: true
+      env:
+        APP_TOKEN: ${{ secrets.APP_TOKEN }}
+      run: |
+        chamar() {
+          curl -sS -m 150 -o "$2" -w '%{http_code}' \
+            -H "X-Deploy-Token: $APP_TOKEN" "$SITE_URL/ops/growatt-sync.php?acao=$1"
+        }
+        http=$(chamar inversores inv.json); echo "::notice::Inversores (HTTP $http): $(head -c 300 inv.json | tr -d '\n')"
+        http=$(chamar diagnostico diag.json); echo "Diagnóstico (HTTP $http):"; jq . diag.json || cat diag.json
+        sleep 60
+        http=$(chamar monitor mon.json); echo "::notice::Coleta (HTTP $http): $(head -c 900 mon.json | tr -d '\n')"
+
     # Relatório de geração mensal por usina: só roda com [relatorio] na mensagem do commit
     - name: 📊 Geração mensal por usina
       if: contains(github.event.head_commit.message, '[relatorio]')
