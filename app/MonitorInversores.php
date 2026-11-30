@@ -47,9 +47,15 @@ class MonitorInversores
         return (new DateTime('now', new DateTimeZone(self::FUSO)))->format('Y-m-d');
     }
 
-    /** Executa o ciclo completo. Devolve ['inversores' => n, 'eventos' => n, 'leituras' => n, 'erros' => [...]]. */
-    public function executar(): array
+    /**
+     * Executa o ciclo completo dentro de um tempo máximo (a hospedagem corta
+     * requisições longas). Os inversores menos recentes vão primeiro; o que
+     * não couber fica para o próximo ciclo.
+     * Devolve ['inversores' => n, 'eventos' => n, 'leituras' => n, 'erros' => [...]].
+     */
+    public function executar(float $segundos = 40.0): array
     {
+        $inicio = microtime(true);
         $r = ['inversores' => 0, 'eventos' => 0, 'leituras' => 0, 'erros' => []];
 
         try {
@@ -58,67 +64,72 @@ class MonitorInversores
             $r['erros'][] = 'lista de inversores: ' . $e->getMessage();
         }
 
+        // Equipamento sem comunicação há mais de 7 dias (ex.: inversor substituído) não é consultado
         $inversores = $this->pdo->query(
             "SELECT v.*, u.integracao_id, i.url_base, i.chave_credencial
              FROM inversores v
              JOIN usinas u      ON u.id = v.usina_id
              JOIN integracoes i ON i.id = u.integracao_id
-             WHERE v.ativo = 1 AND v.fabricante = 'growatt' AND u.ativo = 1 AND i.ativo = 1"
+             WHERE v.ativo = 1 AND v.fabricante = 'growatt' AND u.ativo = 1 AND i.ativo = 1
+               AND (v.ultima_comunicacao IS NULL OR v.ultima_comunicacao >= NOW() - INTERVAL 7 DAY)
+             ORDER BY v.monitorado_em IS NOT NULL, v.monitorado_em"
         )->fetchAll();
 
+        $s = $this->pdo->prepare(
+            'SELECT MAX(momento) FROM inversor_leituras WHERE inversor_id = ? AND momento >= ? AND momento < ? + INTERVAL 1 DAY'
+        );
         foreach ($inversores as $v) {
+            if (microtime(true) - $inicio > $segundos) {
+                break;
+            }
             $r['inversores']++;
             $erros = [];
-            $rotas = json_decode((string) $v['endpoints'], true) ?: [];
             $api   = $this->cliente($v);
             $serie = $v['numero_serie'];
 
-            try {
-                [$rotas['alarmes'], $alarmes] = $api->alarmes($serie, $rotas['alarmes'] ?? null);
-                $r['eventos'] += $this->gravarAlarmes((int) $v['id'], $alarmes);
-            } catch (Throwable $e) {
-                $erros[] = 'alarmes: ' . $e->getMessage();
-            }
-            usleep(800000);
-
-            try {
-                [$rotas['agora'], $agora] = $api->agora($serie, $rotas['agora'] ?? null);
-                $this->pdo->prepare('UPDATE inversores SET status_atual = ? WHERE id = ?')
-                    ->execute([json_encode($agora, JSON_UNESCAPED_UNICODE), $v['id']]);
-            } catch (Throwable $e) {
-                $erros[] = 'tempo real: ' . $e->getMessage();
-            }
-            usleep(800000);
-
             // Hoje sempre; os 3 dias anteriores só se ainda não estiverem completos
             // (cobre os períodos em que ninguém abriu o painel)
-            $dias = [$this->hoje()];
-            $s = $this->pdo->prepare(
-                'SELECT MAX(momento) FROM inversor_leituras WHERE inversor_id = ? AND momento >= ? AND momento < ? + INTERVAL 1 DAY'
-            );
-            for ($k = 1; $k <= 3; $k++) {
+            $dias = [];
+            for ($k = 3; $k >= 1; $k--) {
                 $dia = (new DateTimeImmutable($this->hoje()))->modify("-$k day")->format('Y-m-d');
                 $s->execute([$v['id'], $dia, $dia]);
                 $ultima = $s->fetchColumn();
                 if (!$ultima || substr($ultima, 11, 2) < '18') {
-                    array_unshift($dias, $dia);
+                    $dias[] = $dia;
                 }
             }
+            $dias[] = $this->hoje();
 
             foreach ($dias as $dia) {
+                if (microtime(true) - $inicio > $segundos) {
+                    break;
+                }
                 try {
-                    [$rotas['leituras'], $pontos] = $api->leiturasDoDia($serie, $dia, $rotas['leituras'] ?? null);
+                    $pontos   = $api->leiturasDoDia($serie, $dia);
                     $leituras = array_values(array_filter(array_map([self::class, 'normalizarLeitura'], $pontos)));
                     $r['leituras'] += $this->gravarLeituras((int) $v['id'], $leituras);
-                    $r['eventos']  += $this->analisarDia((int) $v['id'], $dia);
+                    if ($pontos) {
+                        $ult = end($pontos);
+                        $this->pdo->prepare('UPDATE inversores SET status_atual = ? WHERE id = ?')->execute([json_encode([
+                            'time' => $ult['time'] ?? null, 'status' => $ult['status'] ?? null,
+                            'warnCode' => $ult['warnCode'] ?? null, 'faultType' => $ult['faultType'] ?? null,
+                        ]), $v['id']]);
+                    }
+                    $r['eventos'] += $this->analisarDia((int) $v['id'], $dia);
                 } catch (Throwable $e) {
                     $erros[] = "telemetria $dia: " . $e->getMessage();
                 }
-                usleep(800000);
+                usleep(1000000);
+                try {
+                    $r['eventos'] += $this->gravarAlarmes((int) $v['id'], $api->alarmes($serie, $dia));
+                } catch (Throwable $e) {
+                    $erros[] = "alarmes $dia: " . $e->getMessage();
+                }
+                usleep(1000000);
             }
 
-            $this->pdo->prepare('UPDATE inversores SET endpoints = ?, ultimo_erro = ?, monitorado_em = UTC_TIMESTAMP() WHERE id = ?')
-                ->execute([json_encode($rotas), $erros ? mb_substr(implode(' | ', $erros), 0, 250) : null, $v['id']]);
+            $this->pdo->prepare('UPDATE inversores SET ultimo_erro = ?, monitorado_em = UTC_TIMESTAMP() WHERE id = ?')
+                ->execute([$erros ? mb_substr(implode(' | ', $erros), 0, 250) : null, $v['id']]);
             foreach ($erros as $e) {
                 $r['erros'][] = "$serie $e";
             }
@@ -197,15 +208,18 @@ class MonitorInversores
     private function gravarLeituras(int $inversorId, array $leituras): int
     {
         $ins = $this->pdo->prepare(
-            'INSERT INTO inversor_leituras (inversor_id, momento, potencia_w, tensao_1, tensao_2, tensao_3, frequencia, temperatura, energia_dia_kwh)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            'INSERT INTO inversor_leituras (inversor_id, momento, potencia_w, tensao_1, tensao_2, tensao_3, frequencia, temperatura,
+                energia_dia_kwh, status, codigo_aviso, codigo_falha)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE potencia_w = VALUES(potencia_w), tensao_1 = VALUES(tensao_1), tensao_2 = VALUES(tensao_2),
                 tensao_3 = VALUES(tensao_3), frequencia = VALUES(frequencia), temperatura = VALUES(temperatura),
-                energia_dia_kwh = VALUES(energia_dia_kwh)'
+                energia_dia_kwh = VALUES(energia_dia_kwh), status = VALUES(status),
+                codigo_aviso = VALUES(codigo_aviso), codigo_falha = VALUES(codigo_falha)'
         );
         foreach ($leituras as $l) {
             $ins->execute([$inversorId, $l['momento'], $l['potencia_w'], $l['tensao_1'], $l['tensao_2'],
-                           $l['tensao_3'], $l['frequencia'], $l['temperatura'], $l['energia_dia_kwh']]);
+                           $l['tensao_3'], $l['frequencia'], $l['temperatura'], $l['energia_dia_kwh'],
+                           $l['status'], $l['codigo_aviso'], $l['codigo_falha']]);
         }
         return count($leituras);
     }
@@ -214,7 +228,7 @@ class MonitorInversores
     public function analisarDia(int $inversorId, string $dia): int
     {
         $s = $this->pdo->prepare(
-            'SELECT momento, potencia_w, tensao_1, tensao_2, tensao_3, frequencia
+            'SELECT momento, potencia_w, tensao_1, tensao_2, tensao_3, frequencia, status, codigo_aviso, codigo_falha
              FROM inversor_leituras WHERE inversor_id = ? AND momento >= ? AND momento < ? + INTERVAL 1 DAY ORDER BY momento'
         );
         $s->execute([$inversorId, $dia, $dia]);
@@ -222,12 +236,12 @@ class MonitorInversores
 
         $ins = $this->pdo->prepare(
             "INSERT INTO inversor_eventos (inversor_id, origem, codigo, descricao, categoria, inicio, fim, situacao, detalhes)
-             VALUES (?, 'analise', ?, ?, ?, ?, ?, ?, ?)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE fim = VALUES(fim), situacao = VALUES(situacao), descricao = VALUES(descricao), detalhes = VALUES(detalhes)"
         );
         $novos = 0;
         foreach ($eventos as $e) {
-            $ins->execute([$inversorId, $e['codigo'], $e['descricao'], $e['categoria'], $e['inicio'], $e['fim'],
+            $ins->execute([$inversorId, $e['origem'] ?? 'analise', $e['codigo'], $e['descricao'], $e['categoria'], $e['inicio'], $e['fim'],
                            $e['situacao'], json_encode($e['detalhes'], JSON_UNESCAPED_UNICODE)]);
             $novos += $ins->rowCount() === 1 ? 1 : 0;
         }
@@ -243,29 +257,47 @@ class MonitorInversores
         if (!$momento) {
             return null;
         }
-        $pega = function (array $nomes) use ($p): ?float {
+        // primeiro campo numérico; nas tensões ignora zero (a linha MAX preenche vacr/vacs/vact e pode deixar vac1..3 zerados)
+        $pega = function (array $nomes, bool $semZero = false) use ($p): ?float {
             foreach ($nomes as $n) {
-                if (isset($p[$n]) && is_numeric($p[$n])) {
+                if (isset($p[$n]) && is_numeric($p[$n]) && (!$semZero || (float) $p[$n] != 0.0)) {
                     return (float) $p[$n];
                 }
             }
             return null;
         };
+        $inteiro = fn (array $nomes) => ($x = $pega($nomes)) === null ? null : (int) $x;
         return [
             'momento'         => $momento,
-            'potencia_w'      => $pega(['power', 'pac', 'outPutPower']),
-            'tensao_1'        => $pega(['vac1', 'vacr', 'vacRs', 'vacRS']),
-            'tensao_2'        => $pega(['vac2', 'vacs', 'vacSt', 'vacST']),
-            'tensao_3'        => $pega(['vac3', 'vact', 'vacTr', 'vacTR']),
+            'potencia_w'      => $pega(['pac', 'power', 'outPutPower']),
+            'tensao_1'        => $pega(['vacr', 'vac1', 'vacRs'], true),
+            'tensao_2'        => $pega(['vacs', 'vac2', 'vacSt'], true),
+            'tensao_3'        => $pega(['vact', 'vac3', 'vacTr'], true),
             'frequencia'      => $pega(['fac']),
             'temperatura'     => $pega(['temperature', 'temperature1']),
-            'energia_dia_kwh' => $pega(['today_energy', 'eacToday', 'powerToday']),
+            'energia_dia_kwh' => $pega(['eacToday', 'today_energy', 'powerToday']),
+            'status'          => $inteiro(['status']),
+            'codigo_aviso'    => $inteiro(['warnCode']),
+            'codigo_falha'    => $inteiro(['faultType', 'faultCode']),
         ];
     }
 
     /** Classifica o alarme pela descrição: rede da distribuidora, lado dos painéis (CC/aterramento) ou interno. */
     public static function categoria(string $codigo, string $mensagem): string
     {
+        // Padrão de códigos da Growatt: 2xx lado dos painéis/isolamento, 3xx rede CA, 4xx interno
+        if (preg_match('/(\d{3})/', $codigo, $m)) {
+            $c = (int) $m[1];
+            if ($c >= 200 && $c < 300) {
+                return 'cc';
+            }
+            if ($c >= 300 && $c < 400) {
+                return 'rede';
+            }
+            if ($c >= 400 && $c < 500) {
+                return 'interno';
+            }
+        }
         $t = strtolower($codigo . ' ' . $mensagem);
         $regras = [
             'rede'    => ['ac v', 'ac f', 'no ac', 'grid', 'utility', 'vac', 'fac', 'mains', 'island', 'ne abnormal', 'phase', 'rede'],
@@ -369,6 +401,12 @@ class MonitorInversores
                     }
                 }
                 $ctx = $contexto($i);
+                // o que o próprio inversor informou na queda (ponto da queda e o seguinte)
+                $falha = null; $aviso = null; $status = $leituras[$i]['status'] ?? null;
+                foreach ([$i, $i + 1] as $k) {
+                    $falha ??= !empty($leituras[$k]['codigo_falha']) ? (int) $leituras[$k]['codigo_falha'] : null;
+                    $aviso ??= !empty($leituras[$k]['codigo_aviso']) ? (int) $leituras[$k]['codigo_aviso'] : null;
+                }
                 $rede = ($ctx['tensao_min'] !== null && self::faixaTensao($ctx['tensao_min'], $nominal) !== 'adequada')
                      || ($ctx['tensao_max'] !== null && self::faixaTensao($ctx['tensao_max'], $nominal) !== 'adequada')
                      || ($ctx['freq_min'] !== null && ($ctx['freq_min'] < 59.5 || $ctx['freq_max'] > 60.5));
@@ -377,13 +415,32 @@ class MonitorInversores
                     'codigo'    => 'QUEDA',
                     'descricao' => sprintf('Geração caiu de %s kW para %s kW%s', number_format($antes / 1000, 1, ',', '.'),
                         number_format($agora / 1000, 1, ',', '.'), $minutos !== null ? " por $minutos min" : ' e não voltou no dia'),
-                    'categoria' => $rede ? 'rede' : 'outro',
+                    'categoria' => $falha ? self::categoria((string) $falha, '') : ($rede ? 'rede' : 'outro'),
                     'inicio'    => $leituras[$i]['momento'],
                     'fim'       => $fim,
                     'situacao'  => $fim ? 'normalizado' : 'sem retorno',
                     'detalhes'  => ['antes_w' => $antes, 'depois_w' => $agora, 'pico_dia_w' => $pico,
-                                    'duracao_min' => $minutos, 'tensao_nominal' => $nominal] + $ctx,
+                                    'duracao_min' => $minutos, 'tensao_nominal' => $nominal,
+                                    'status' => $status, 'codigo_falha' => $falha, 'codigo_aviso' => $aviso] + $ctx,
                 ];
+            }
+        }
+
+        // Falhas e avisos que o inversor informa na telemetria: um evento por trecho com o mesmo código
+        foreach (['codigo_falha' => ['F', 'Inversor em falha'], 'codigo_aviso' => ['A', 'Aviso do inversor']] as $campo => [$pref, $texto]) {
+            $aberto = null;
+            foreach (array_values($leituras) as $i => $l) {
+                $c = !empty($l[$campo]) ? (int) $l[$campo] : 0;
+                if ($aberto && $c !== $aberto['codigo']) {
+                    $eventos[] = self::eventoCodigo($aberto, $pref, $texto, $l['momento']);
+                    $aberto = null;
+                }
+                if ($c && !$aberto) {
+                    $aberto = ['codigo' => $c, 'inicio' => $l['momento'], 'i' => $i];
+                }
+            }
+            if ($aberto) {
+                $eventos[] = self::eventoCodigo($aberto, $pref, $texto, null);
             }
         }
 
@@ -422,6 +479,20 @@ class MonitorInversores
             }
         }
         return $eventos;
+    }
+
+    private static function eventoCodigo(array $a, string $pref, string $texto, ?string $fim): array
+    {
+        return [
+            'origem'    => 'telemetria',
+            'codigo'    => $pref . $a['codigo'],
+            'descricao' => "$texto (código {$a['codigo']})" . ($fim ? '' : ', ainda ativo na última leitura'),
+            'categoria' => self::categoria((string) $a['codigo'], ''),
+            'inicio'    => $a['inicio'],
+            'fim'       => $fim,
+            'situacao'  => $fim ? 'normalizado' : 'ativo',
+            'detalhes'  => ['codigo' => $a['codigo']],
+        ];
     }
 
     /* ---------- Auxiliares ---------- */

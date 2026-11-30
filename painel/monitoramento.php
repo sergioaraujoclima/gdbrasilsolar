@@ -55,7 +55,7 @@ if ($ids) {
 }
 $conta = ['fabricante' => 0, 'QUEDA' => 0, 'tensao' => 0, 'rede' => 0];
 foreach ($eventos as $ev) {
-    if ($ev['origem'] === 'fabricante') {
+    if ($ev['origem'] !== 'analise') {
         $conta['fabricante']++;
     } elseif ($ev['codigo'] === 'QUEDA') {
         $conta['QUEDA']++;
@@ -139,7 +139,7 @@ painel_inicio('Segurança e alertas', 'monitoramento');
   <div class="indicador">
     <div class="rotulo">Alarmes do inversor</div>
     <div class="valor"><?= $conta['fabricante'] ?></div>
-    <div class="nota">Do log da Growatt</div>
+    <div class="nota">Log e status informados pela Growatt</div>
   </div>
   <div class="indicador">
     <div class="rotulo">Tensão em <?= data_br($dia) ?></div>
@@ -153,15 +153,17 @@ painel_inicio('Segurança e alertas', 'monitoramento');
 <div class="usinas-resumo">
 <?php foreach ($inversores as $i => $v):
     $agora = json_decode((string) $v['status_atual'], true) ?: [];
-    $falha = (string) ($agora['faultType'] ?? $agora['faultCode'] ?? '');
-    $aviso = (string) ($agora['warnCode'] ?? $agora['warningCode'] ?? '');
+    $falha = (string) ($agora['faultType'] ?? '');
+    $aviso = (string) ($agora['warnCode'] ?? '');
+    $stat  = isset($agora['status']) ? (int) $agora['status'] : null;
     $minSemDado = $v['ultima_leitura'] ? (int) round((time() - strtotime($v['ultima_leitura'] . ' America/Sao_Paulo')) / 60) : null;
 ?>
   <div class="usina-cartao" style="--cor: <?= CORES_USINAS[$i % count(CORES_USINAS)] ?>">
     <h3><a href="<?= e($url(['inv' => $v['id']])) ?>"><?= e($v['usina']) ?></a>
-      <?php if ($falha !== '' && $falha !== '0'): ?><span class="etiqueta etiqueta-bloqueado">Falha <?= e($falha) ?></span>
+      <?php if (($falha !== '' && $falha !== '0') || $stat === 3): ?><span class="etiqueta etiqueta-bloqueado">Em falha<?= $falha !== '' && $falha !== '0' ? ' ' . e($falha) : '' ?></span>
       <?php elseif ($minSemDado === null || $minSemDado > 90): ?><span class="etiqueta etiqueta-parada">Sem dados recentes</span>
-      <?php else: ?><span class="etiqueta">Comunicando</span><?php endif; ?>
+      <?php elseif ($stat === 0): ?><span class="etiqueta etiqueta-parada">Aguardando</span>
+      <?php else: ?><span class="etiqueta">Normal</span><?php endif; ?>
     </h3>
     <dl>
       <div><dt>Modelo</dt><dd><?= e($v['modelo'] ?: '–') ?></dd></div>
@@ -208,15 +210,17 @@ painel_inicio('Segurança e alertas', 'monitoramento');
         <td><a href="<?= e($url(['dia' => substr($ev['inicio'], 0, 10), 'inv' => $ev['inversor_id']])) ?>"><?= date('d/m/Y H:i', strtotime($ev['inicio'])) ?></a></td>
         <td><?= $min !== null ? ($min < 60 ? "$min min" : num($min / 60, 1) . ' h') : e($ev['situacao'] ?: 'em aberto') ?></td>
         <td><?= $v ? e($v['usina']) : '–' ?></td>
-        <td><?= $ev['origem'] === 'fabricante' ? 'Log do inversor' : 'Análise do sistema' ?></td>
-        <td><?= $ev['origem'] === 'fabricante' ? '<strong>' . e($ev['codigo']) . '</strong> ' : '' ?><?= e($ev['descricao'] ?? '') ?></td>
+        <td><?= ['fabricante' => 'Log de alarmes', 'telemetria' => 'Status do inversor'][$ev['origem']] ?? 'Análise do sistema' ?></td>
+        <td><?= $ev['origem'] === 'fabricante' ? '<strong>' . e($ev['codigo']) . '</strong> ' : '' ?><?= e($ev['descricao'] ?? '') ?>
+          <?php if (!empty($det['codigo_falha'])): ?><br><small>Inversor informou falha <?= e($det['codigo_falha']) ?></small>
+          <?php elseif (!empty($det['codigo_aviso'])): ?><br><small>Inversor informou aviso <?= e($det['codigo_aviso']) ?></small><?php endif; ?></td>
         <td><span class="etiqueta etiqueta-cat-<?= e($ev['categoria']) ?>"><?= e($rotuloCategoria[$ev['categoria']] ?? $ev['categoria']) ?></span></td>
         <td class="n"><?= isset($det['tensao_min']) && $det['tensao_min'] !== null ? num($det['tensao_min']) . '–' . num($det['tensao_max']) : '–' ?></td>
       </tr>
     <?php endforeach; ?>
     </tbody>
   </table>
-  <p class="nota">"Rede da distribuidora": o inversor acusou tensão/frequência da rede fora do limite, ou a tensão estava fora da faixa adequada na hora da queda.
+ <p class="nota">Causa provável pelo padrão de códigos da Growatt: 2xx painéis/isolamento, 3xx rede, 4xx interno do inversor. "Rede da distribuidora" também aparece quando a tensão ou a frequência estavam fora da faixa na hora da queda.
     "A investigar": queda sem alteração de tensão registrada — confira o log do inversor e o horário de partida da bomba.</p>
 <?php endif; ?>
 </div>
