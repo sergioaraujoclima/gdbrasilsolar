@@ -4,6 +4,13 @@ on:
   push:
     branches:
       - main
+  # Permite rodar o deploy pelo botão "Run workflow" (ex.: depois de cadastrar secrets novos)
+  workflow_dispatch:
+    inputs:
+      teste_alerta:
+        description: 'Enviar uma mensagem de teste dos alertas'
+        type: boolean
+        default: true
 
 env:
   SITE_URL: https://www.gdbrasilsolar.com.br
@@ -25,6 +32,14 @@ jobs:
         APP_TOKEN: ${{ secrets.APP_TOKEN }}
         GROWATT_TOKEN: ${{ secrets.GROWATT_TOKEN }}
         GROWATT_URL: ${{ secrets.GROWATT_URL }}
+        ALERTA_EMAILS: ${{ secrets.ALERTA_EMAILS }}
+        SMTP_HOST: ${{ secrets.SMTP_HOST }}
+        SMTP_PORT: ${{ secrets.SMTP_PORT }}
+        SMTP_USER: ${{ secrets.SMTP_USER }}
+        SMTP_PASS: ${{ secrets.SMTP_PASS }}
+        WHATSAPP_TELEFONE: ${{ secrets.WHATSAPP_TELEFONE }}
+        WHATSAPP_APIKEY: ${{ secrets.WHATSAPP_APIKEY }}
+        ALERTA_WEBHOOK: ${{ secrets.ALERTA_WEBHOOK }}
       run: |
         php -r '
           $cfg = [
@@ -35,6 +50,14 @@ jobs:
             "app_token" => (string) getenv("APP_TOKEN"),
             "growatt_token" => (string) getenv("GROWATT_TOKEN"),
             "growatt_url"   => (string) getenv("GROWATT_URL"),
+            "alerta_emails"     => (string) getenv("ALERTA_EMAILS"),
+            "smtp_host"         => (string) getenv("SMTP_HOST"),
+            "smtp_port"         => (int) (getenv("SMTP_PORT") ?: 465),
+            "smtp_user"         => (string) getenv("SMTP_USER"),
+            "smtp_pass"         => (string) getenv("SMTP_PASS"),
+            "whatsapp_telefone" => (string) getenv("WHATSAPP_TELEFONE"),
+            "whatsapp_apikey"   => (string) getenv("WHATSAPP_APIKEY"),
+            "alerta_webhook"    => (string) getenv("ALERTA_WEBHOOK"),
           ];
           file_put_contents("config/config.php", "<?php\nreturn " . var_export($cfg, true) . ";\n");
         '
@@ -182,6 +205,17 @@ jobs:
         http=$(chamar diagnostico diag.json); echo "Diagnóstico (HTTP $http):"; jq . diag.json || cat diag.json
         sleep 60
         http=$(chamar monitor mon.json); echo "::notice::Coleta (HTTP $http): $(head -c 900 mon.json | tr -d '\n')"
+
+    # Teste dos alertas: só roda com [alerta-teste] na mensagem do commit.
+    - name: 🔔 Teste dos alertas (e-mail/WhatsApp)
+      if: contains(github.event.head_commit.message, '[alerta-teste]') || inputs.teste_alerta
+      continue-on-error: true
+      env:
+        APP_TOKEN: ${{ secrets.APP_TOKEN }}
+      run: |
+        http=$(curl -sS -m 60 -o teste.json -w '%{http_code}' \
+          -H "X-Deploy-Token: $APP_TOKEN" "$SITE_URL/ops/growatt-sync.php?acao=alerta-teste")
+        echo "::notice::Teste de alerta (HTTP $http): $(jq -c '.envio' teste.json 2>/dev/null || head -c 300 teste.json)"
 
     # Relatório de geração mensal por usina: só roda com [relatorio] na mensagem do commit
     - name: 📊 Geração mensal por usina

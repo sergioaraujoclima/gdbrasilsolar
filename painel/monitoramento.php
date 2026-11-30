@@ -99,6 +99,18 @@ if ($invGrafico) {
 $rotuloCategoria = ['rede' => 'Rede da distribuidora', 'cc' => 'Painéis / aterramento', 'interno' => 'Interno do inversor', 'outro' => 'A investigar'];
 $indDia = MonitorInversores::indicadoresTensao($leituras);
 
+// Alertas enviados por e-mail/WhatsApp
+$alertas = [];
+if ($ids) {
+    try {
+        $marc = implode(',', array_fill(0, count($ids), '?'));
+        $s = db()->prepare("SELECT * FROM alertas WHERE inversor_id IN ($marc) AND aberto_em >= ? ORDER BY aberto_em DESC LIMIT 100");
+        $s->execute([...$ids, $desde]);
+        $alertas = $s->fetchAll();
+    } catch (PDOException $e) {
+    }
+}
+
 // Resumo diário por inversor: geração, tempo parado em pleno sol e indicadores de tensão
 $diario = [];
 if ($ids) {
@@ -244,6 +256,28 @@ painel_inicio('Segurança e alertas', 'monitoramento');
   </div>
 </div>
 
+<h2>Alertas enviados</h2>
+<div class="bloco rolagem">
+<?php if (!$alertas): ?>
+  <p class="vazio">Nenhum alerta grave nos últimos <?= $periodo ?> dias. Os alertas vão por e-mail (e WhatsApp, se configurado) quando a geração para em horário de sol,
+    o inversor fica sem mandar dados, entra em falha por 15 min ou mais, falta uma fase, ou a tensão/frequência chega ao limite de desligamento.</p>
+<?php else: ?>
+  <table>
+    <thead><tr><th>Quando</th><th>Alerta</th><th>Situação</th><th>Envio</th></tr></thead>
+    <tbody>
+    <?php foreach ($alertas as $a): ?>
+      <tr>
+        <td><?= date('d/m/Y H:i', strtotime($a['aberto_em'])) ?></td>
+        <td><?= e($a['titulo']) ?></td>
+        <td><?= $a['resolvido_em'] ? (in_array($a['tipo'], ['PARADA', 'SEM_DADOS'], true) ? 'Normalizado às ' . date('H:i', strtotime($a['resolvido_em'])) : 'Avisado') : '<span class="etiqueta etiqueta-bloqueado">Em aberto</span>' ?></td>
+        <td><small><?= e($a['envio']) ?></small></td>
+      </tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+<?php endif; ?>
+</div>
+
 <h2>Equipamentos</h2>
 <div class="usinas-resumo">
 <?php foreach ($inversores as $i => $v):
@@ -284,7 +318,10 @@ painel_inicio('Segurança e alertas', 'monitoramento');
   <?php else: ?>
     <div class="grafico"><canvas id="grafico-monitor" role="img" aria-label="Potência do inversor e tensão da rede ao longo do dia; as quedas estão marcadas em vermelho e listadas na tabela de eventos."></canvas></div>
     <p class="nota">Faixa adequada da tensão (ANEEL, PRODIST Módulo 8, <?= $nominal ?> V): <?= $faixa['adequada'][0] ?> a <?= $faixa['adequada'][1] ?> V.
-      Abaixo de <?= $faixa['precaria'][0] ?> V ou acima de <?= $faixa['precaria'][1] ?> V a tensão é crítica.</p>
+      Abaixo de <?= $faixa['precaria'][0] ?> V ou acima de <?= $faixa['precaria'][1] ?> V a tensão é crítica.
+      <?php $li = MonitorInversores::LIMITES_INVERSOR[$nominal]; ?>
+      O inversor desliga por norma (ABNT NBR 16149) abaixo de <?= $li[0] ?> V (em até 0,4 s) e acima de <?= $li[1] ?> V (em até 0,2 s).
+      Entre <?= $faixa['precaria'][1] ?> e <?= $li[1] ?> V a tensão já é crítica, mas o inversor continua ligado.</p>
   <?php endif; ?>
 </div>
 
@@ -372,6 +409,12 @@ painel_inicio('Segurança e alertas', 'monitoramento');
   var col = function (i) { return L.map(function (x) { return x[i]; }); };
   var nf = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
   var faixa = <?= json_encode($faixa['adequada']) ?>;
+  var critica = <?= json_encode($faixa['precaria']) ?>;
+  var inversor = <?= json_encode(MonitorInversores::LIMITES_INVERSOR[$nominal]) ?>;
+  var limite = function (rotulo, valor, cor) {
+    return { label: rotulo, data: horas.map(function () { return valor; }), yAxisID: 'v', borderColor: cor,
+             borderWidth: 1, borderDash: [6, 4], pointRadius: 0 };
+  };
   Chart.defaults.font.family = 'Figtree, "Segoe UI", sans-serif';
   Chart.defaults.color = '#4a5b6b';
   var linhaTensao = function (rotulo, i, cor) {
@@ -384,6 +427,8 @@ painel_inicio('Segurança e alertas', 'monitoramento');
       linhaTensao('Tensão F1 (V)', 2, '#0f2a44'),
       linhaTensao('Tensão F2 (V)', 3, '#7b4bb7'),
       linhaTensao('Tensão F3 (V)', 4, '#00838f'),
+      limite('ANEEL: crítica acima de ' + critica[1] + ' V', critica[1], '#f48c06'),
+      limite('Inversor desliga: ' + inversor[1] + ' V', inversor[1], '#c62828'),
       { label: 'Queda brusca', type: 'scatter', yAxisID: 'kw', pointRadius: 7, pointStyle: 'triangle', rotation: 180,
         backgroundColor: '#c62828', borderColor: '#c62828',
         data: quedas.map(function (h) { var i = horas.indexOf(h); return i < 0 ? null : { x: h, y: 0 }; }).filter(Boolean) }
@@ -401,7 +446,7 @@ painel_inicio('Segurança e alertas', 'monitoramento');
         x: { grid: { display: false }, ticks: { maxTicksLimit: 14 } },
         kw: { position: 'left', beginAtZero: true, title: { display: true, text: 'kW' } },
         v: { position: 'right', grid: { display: false }, title: { display: true, text: 'V' },
-             suggestedMin: faixa[0] - 15, suggestedMax: faixa[1] + 15 }
+             suggestedMin: faixa[0] - 15, suggestedMax: inversor[1] + 5 }
       }
     }
   });
