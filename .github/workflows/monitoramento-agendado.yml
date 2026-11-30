@@ -1,0 +1,32 @@
+name: Monitoramento agendado (alertas)
+
+# A cada 15 minutos, das 6h às 19h (horário de Brasília = UTC-3): coleta a
+# geração e a telemetria dos inversores e envia os alertas graves.
+# Obs.: o GitHub pode atrasar execuções agendadas em alguns minutos e desliga
+# agendamentos de repositórios públicos após 60 dias sem nenhum commit.
+on:
+  schedule:
+    - cron: '*/15 9-22 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: monitoramento-agendado
+  cancel-in-progress: false
+
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Coleta e alertas
+        env:
+          APP_TOKEN: ${{ secrets.APP_TOKEN }}
+        run: |
+          http=$(curl -sS -m 150 -o r.json -w '%{http_code}' \
+            -H "X-Deploy-Token: $APP_TOKEN" "https://www.gdbrasilsolar.com.br/ops/growatt-sync.php?acao=agendado")
+          # só o resumo, sem dados das usinas (o log deste repositório é público)
+          resumo=$(jq -c '{ok, dias, erros: (.erros|length), leituras: .monitoramento.leituras, eventos: .monitoramento.eventos,
+                           alertas: .monitoramento.alertas.enviados, normalizados: .monitoramento.alertas.normalizados,
+                           erros_monitor: (.monitoramento.erros|length)}' r.json 2>/dev/null || head -c 200 r.json)
+          echo "HTTP $http: $resumo"
+          [ "$http" = "200" ]

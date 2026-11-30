@@ -14,6 +14,7 @@
 require_once __DIR__ . '/../app/Growatt.php';
 require_once __DIR__ . '/../app/SincronizadorGrowatt.php';
 require_once __DIR__ . '/../app/MonitorInversores.php';
+require_once __DIR__ . '/../app/Alertas.php';
 
 class SincronizadorInversores
 {
@@ -67,17 +68,24 @@ class SincronizadorInversores
             $m = ['inversores' => 0, 'eventos' => 0, 'leituras' => 0, 'erros' => []];
             if ($origem !== 'deploy') {
                 try {
-                    $m = (new MonitorInversores($this->pdo, $this->cfg))->executar();
+                    $m = (new MonitorInversores($this->pdo, $this->cfg))->executar(30.0);
                 } catch (Throwable $e) {
                     $m['erros'][] = $e->getMessage();
+                }
+                // Alertas graves por e-mail/WhatsApp, com os dados que acabaram de chegar
+                try {
+                    $m['alertas'] = (new Alertas($this->pdo, $this->cfg))->executar();
+                } catch (Throwable $e) {
+                    $m['erros'][] = 'alertas: ' . $e->getMessage();
                 }
             }
             $r['monitoramento'] = $m;
 
             $msg = $r['erros'] ? implode(' | ', $r['erros'])
                 : $r['dias'] . ' dia(s) gravado(s) de ' . $r['usinas'] . ' usina(s)';
-            $msg .= sprintf('; monitor: %d inversor(es), %d leitura(s), %d evento(s) novo(s)%s',
-                $m['inversores'], $m['leituras'], $m['eventos'], $m['erros'] ? ' — ' . implode(' | ', $m['erros']) : '');
+            $msg .= sprintf('; monitor: %d inversor(es), %d leitura(s), %d evento(s) novo(s), %d alerta(s)%s',
+                $m['inversores'], $m['leituras'], $m['eventos'], $m['alertas']['enviados'] ?? 0,
+                $m['erros'] ? ' — ' . implode(' | ', $m['erros']) : '');
             $this->pdo->prepare('UPDATE sincronizacoes SET finalizado_em = ?, sucesso = ?, dias_gravados = ?, mensagem = ? WHERE id = ?')
                 ->execute([gmdate('Y-m-d H:i:s'), $r['erros'] ? 0 : 1, $r['dias'], mb_substr($msg, 0, 255), $id]);
             return $r + ['mensagem' => $msg];

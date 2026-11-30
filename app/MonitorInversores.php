@@ -29,6 +29,9 @@ class MonitorInversores
         127 => ['adequada' => [117, 133], 'precaria' => [110, 135]],
     ];
 
+    /** Onde o inversor desliga por norma (ABNT NBR 16149): abaixo de 80% e acima de 110% da nominal. */
+    public const LIMITES_INVERSOR = [380 => [304, 418], 220 => [176, 242], 127 => [102, 140]];
+
     /** Desequilíbrio de tensão acima disto (%) vira evento (referência do PRODIST para até 1 kV: 3%). */
     public const LIMITE_DESEQUILIBRIO = 3.0;
 

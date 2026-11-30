@@ -10,6 +10,8 @@
  *   ?acao=monitor    alarmes e telemetria dos inversores (monitoramento de segurança)
  *   ?acao=inversores atualiza a lista de inversores agora
  *   ?acao=diagnostico quais rotas de alarme/telemetria a API aceita (só nomes de campos)
+ *   ?acao=agendado   geração + monitoramento + alertas (chamado a cada 15 min)
+ *   ?acao=alerta-teste envia uma mensagem de teste por todos os canais configurados
  */
 require __DIR__ . '/../config/conexao.php';
 require __DIR__ . '/../app/Growatt.php';
@@ -74,6 +76,13 @@ try {
         'monitor'     => (new MonitorInversores(db(), require __DIR__ . '/../config/config.php'))->executar(),
         'inversores'  => ['inversores' => (new MonitorInversores(db(), require __DIR__ . '/../config/config.php'))->atualizarInversores(true)],
         'diagnostico' => diagnostico_monitor(require __DIR__ . '/../config/config.php'),
+        // chamada agendada (a cada 15 min pelo GitHub Actions): geração + monitoramento + alertas
+        'agendado'    => (new SincronizadorInversores(db(), require __DIR__ . '/../config/config.php'))->executar('agendado')
+                         ?? ['mensagem' => 'Já havia uma sincronização em andamento.'],
+        'alerta-teste' => ['envio' => (new Notificador(require __DIR__ . '/../config/config.php'))->enviar(
+            '[GD Brasil Solar] Teste de alerta',
+            "Este é um teste dos alertas do monitoramento das usinas.\nSe chegou, os avisos de parada de geração e falhas graves vão chegar por aqui.\n\nPainel: https://www.gdbrasilsolar.com.br/painel/monitoramento.php"
+        )],
         'recentes'  => (new SincronizadorInversores(db(), require __DIR__ . '/../config/config.php'))->executar($_GET['origem'] ?? 'manual')
                         ?? ['mensagem' => 'Já havia uma sincronização em andamento.'],
         default     => $s->resumo(),
