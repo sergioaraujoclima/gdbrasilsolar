@@ -182,6 +182,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     ]);
     unset($_SESSION['anexos'][$token]);
 
+    // Fatura de unidade geradora com usina: manda a conciliação (gerado × injetado × fatura) por e-mail
+    try {
+        $ucRow = buscar_unidade((int) $unidade['id']);
+        $usRow = ($ucRow && $ucRow['tipo'] === 'geradora' && $ucRow['usina_id']) ? buscar_usina((int) $ucRow['usina_id']) : null;
+        if ($usRow) {
+            require_once __DIR__ . '/../app/Conciliacao.php';
+            require_once __DIR__ . '/../app/Notificador.php';
+            $estaFatura = array_values(array_filter(faturas_visiveis((int) $ucRow['id']), fn ($x) => (int) $x['id'] === (int) $id));
+            $cs = (new Conciliacao($pdo))->ciclos($ucRow, $usRow, $estaFatura);
+            if ($cs) {
+                $rot = ['ok' => 'tudo certo', 'atencao' => 'pontos de atenção', 'erro' => 'divergência'][$cs[0]['situacao']];
+                (new Notificador(require __DIR__ . '/../config/config.php'))->enviar(
+                    '[GD Brasil Solar] Conciliação da fatura ' . mes_br($referencia) . ' — ' . $usRow['nome'] . ": $rot",
+                    Conciliacao::resumoTexto($cs[0], $usRow['nome'])
+                    . "\n\nPainel: https://www.gdbrasilsolar.com.br/painel/conciliacao.php?uc=" . (int) $ucRow['id']
+                );
+            }
+        }
+    } catch (Throwable $e) {
+        // o aviso por e-mail nunca impede a gravação da fatura
+    }
+
     avisar(($novaUc ? 'Unidade ' . $u['numero_uc'] . ' cadastrada; defina o nome/apelido dela em "Editar a unidade e o vínculo". ' : '') . 'Fatura de ' . mes_br($referencia)
         . ' gravada a partir do PDF.' . ($anterior ? ' A versão anterior foi marcada como cancelada e guardada no histórico, com o PDF.' : '') . ' Confira os campos abaixo.');
     redirecionar('/painel/faturas.php?ver=' . $id);

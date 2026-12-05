@@ -140,11 +140,18 @@ class LeitorNeoenergia
         $medidor = null;
         $medido  = null;
         $n       = self::NUMERO;
-        if (preg_match_all("/^\s*(\d{4,})\s+Energia Ativa\s+\S.*?\s+($n)\s+($n)\s+($n)\s+($n)\s*$/mu", $t, $mm, PREG_SET_ORDER)) {
+        $leituras = [];
+        if (preg_match_all("/^\s*(\d{4,})\s+Energia Ativa\s+(\S.*?)\s+($n)\s+($n)\s+($n)\s+($n)\s*$/mu", $t, $mm, PREG_SET_ORDER)) {
             $medido = 0.0;
             foreach ($mm as $m) {
                 $medidor ??= $m[1]; // o primeiro é o medidor atual
-                $medido += (self::numero($m[3]) - self::numero($m[2])) * self::numero($m[4]);
+                $medido += (self::numero($m[4]) - self::numero($m[3])) * self::numero($m[5]);
+                // leituras do visor por posto, para conferir com as leituras feitas no local
+                $posto = self::posto($m[2]);
+                if ($m[1] === $medidor && $posto) {
+                    $leituras[$posto] = ['anterior' => self::numero($m[3]), 'atual' => self::numero($m[4]),
+                                         'constante' => self::numero($m[5])];
+                }
             }
             $medido = round($medido, 3);
         }
@@ -225,6 +232,7 @@ class LeitorNeoenergia
             'valor_total'             => $total !== null ? self::numero($total) : null,
             'situacao_pagamento'      => $paga ? 'paga' : 'aberta',
             'consumo_medido_kwh'      => $medido,
+            'leituras_medidor'        => $leituras ?: null,
             'consumo_faturado_kwh'    => $faturado,
             'energia_injetada_kwh'    => $injetada,
             'creditos_utilizados_kwh' => $utilizados,
@@ -300,6 +308,19 @@ class LeitorNeoenergia
     }
 
     /** "1.234,56" -> 1234.56; "50,65-" -> -50.65 */
+    /** ponta | fora_ponta | reservado | unico, a partir do texto do posto na linha do medidor. */
+    private static function posto(string $texto): ?string
+    {
+        $t = mb_strtolower($texto);
+        return match (true) {
+            str_contains($t, 'fora')    => 'fora_ponta',
+            str_contains($t, 'reserv')  => 'reservado',
+            str_contains($t, 'ponta')   => 'ponta',
+            trim($t) === '' || str_contains($t, 'único') || str_contains($t, 'unico') || str_contains($t, 'total') => 'unico',
+            default => null,
+        };
+    }
+
     private static function numero(string $s): float
     {
         $negativo = str_contains($s, '-');
