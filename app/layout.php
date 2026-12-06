@@ -14,6 +14,7 @@ function painel_inicio(string $titulo, string $secao): void
         'creditos'  => ['/painel/creditos.php', 'Créditos'],
         'rateios'   => ['/painel/rateios.php', 'Rateios de crédito'],
         'monitoramento' => ['/painel/monitoramento.php', 'Segurança e alertas'],
+        'strings'       => ['/painel/strings.php', 'Placas e strings'],
         'conciliacao'   => ['/painel/conciliacao.php', 'Conciliação'],
     ];
     if ($u['papel'] === 'admin') {
@@ -33,7 +34,7 @@ function painel_inicio(string $titulo, string $secao): void
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/assets/css/base.css?v=1">
-<link rel="stylesheet" href="/assets/css/painel.css?v=9">
+<link rel="stylesheet" href="/assets/css/painel.css?v=10">
 </head>
 <body class="painel">
 <aside class="lateral">

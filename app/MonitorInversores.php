@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/SaudeStrings.php';
 /**
  * Monitoramento de segurança dos inversores.
  *
@@ -249,17 +250,19 @@ class MonitorInversores
     {
         $ins = $this->pdo->prepare(
             'INSERT INTO inversor_leituras (inversor_id, momento, potencia_w, tensao_1, tensao_2, tensao_3, frequencia, temperatura,
-                energia_dia_kwh, status, codigo_aviso, codigo_falha)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                energia_dia_kwh, status, codigo_aviso, codigo_falha, pv, isolamento)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE potencia_w = VALUES(potencia_w), tensao_1 = VALUES(tensao_1), tensao_2 = VALUES(tensao_2),
                 tensao_3 = VALUES(tensao_3), frequencia = VALUES(frequencia), temperatura = VALUES(temperatura),
                 energia_dia_kwh = VALUES(energia_dia_kwh), status = VALUES(status),
-                codigo_aviso = VALUES(codigo_aviso), codigo_falha = VALUES(codigo_falha)'
+                codigo_aviso = VALUES(codigo_aviso), codigo_falha = VALUES(codigo_falha),
+                pv = COALESCE(VALUES(pv), pv), isolamento = COALESCE(VALUES(isolamento), isolamento)'
         );
         foreach ($leituras as $l) {
             $ins->execute([$inversorId, $l['momento'], $l['potencia_w'], $l['tensao_1'], $l['tensao_2'],
                            $l['tensao_3'], $l['frequencia'], $l['temperatura'], $l['energia_dia_kwh'],
-                           $l['status'], $l['codigo_aviso'], $l['codigo_falha']]);
+                           $l['status'], $l['codigo_aviso'], $l['codigo_falha'],
+                           isset($l['pv']) ? json_encode($l['pv']) : null, $l['isolamento'] ?? null]);
         }
         return count($leituras);
     }
@@ -333,7 +336,7 @@ class MonitorInversores
             'status'          => $inteiro(['status']),
             'codigo_aviso'    => $inteiro(['warnCode']),
             'codigo_falha'    => $inteiro(['faultType', 'faultCode']),
-        ];
+        ] + SaudeStrings::extrair($p);
     }
 
     /** Classifica o alarme pela descrição: rede da distribuidora, lado dos painéis (CC/aterramento) ou interno. */
