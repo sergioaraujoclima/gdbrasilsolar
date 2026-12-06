@@ -7,9 +7,10 @@
  *   SEM_DADOS   nenhuma leitura nova há mais de 90 min em horário de sol (inversor, datalogger ou internet)
  *   FALHA       o inversor informou falha (código de falha) por 15 min ou mais, ou ainda ativa
  *   FALTA_FASE  uma fase caiu muito abaixo das outras (possível elo aberto)
- *   TENSAO      tensão no limite de desligamento do inversor (80%/110% da nominal) ou crítica por 15 min ou mais
+ *   TENSAO      tensão no limite em que o inversor desliga (80%/110% da nominal, NBR 16149: 304/418 V em 380 V)
  *   FREQUENCIA  frequência na faixa em que o inversor desliga (abaixo de 57,5 Hz ou acima de 62 Hz)
- * Quedas curtas que voltam sozinhas, desequilíbrio leve e avisos não geram alerta (ficam só no painel).
+ * Quedas curtas que voltam sozinhas, desequilíbrio leve, avisos e tensão fora da faixa do PRODIST
+ * mas ainda dentro do que o inversor aceita não geram alerta (ficam no painel e no resumo diário).
  * PARADA e SEM_DADOS também avisam quando normalizam. Cada ocorrência é avisada uma vez.
  */
 require_once __DIR__ . '/MonitorInversores.php';
@@ -217,11 +218,13 @@ class Alertas
                 $nominal = (int) ($det['tensao_nominal'] ?? 380);
                 [$baixo, $alto] = MonitorInversores::LIMITES_INVERSOR[$nominal] ?? [0, 9999];
                 $noLimite = ($det['tensao_max'] ?? 0) >= $alto || (($det['tensao_min'] ?? 9999) <= $baixo);
-                if (!$noLimite && $min < 15) {
-                    return null; // crítica, mas curta e longe do desligamento: fica só no painel
+                if (!$noLimite) {
+                    // Fora da faixa do PRODIST, mas o inversor segue operando: é questão de qualidade
+                    // da distribuidora, não de risco ao equipamento. Fica no painel e no resumo diário.
+                    return null;
                 }
-                return ['tipo' => 'TENSAO', 'titulo' => ($ev['codigo'] === 'SOBRETENSAO' ? 'sobretensão' : 'subtensão') . ' crítica na rede',
-                        'texto' => $ev['descricao'] . ($noLimite ? ". Chegou ao limite em que o inversor desliga ($baixo/$alto V)." : ". Durou cerca de " . (int) $min . ' min.')];
+                return ['tipo' => 'TENSAO', 'titulo' => ($ev['codigo'] === 'SOBRETENSAO' ? 'sobretensão' : 'subtensão') . ' no limite de desligamento',
+                        'texto' => $ev['descricao'] . ". Chegou ao limite em que o inversor desliga por norma ($baixo/$alto V) e para de gerar."];
             case $ev['codigo'] === 'FREQUENCIA' && ($ev['situacao'] ?? '') === 'critica':
                 return ['tipo' => 'FREQUENCIA', 'titulo' => 'frequência da rede fora do limite',
                         'texto' => $ev['descricao'] . '. O inversor desliga abaixo de 57,5 Hz e acima de 62 Hz.'];
