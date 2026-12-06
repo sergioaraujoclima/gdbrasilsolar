@@ -205,6 +205,8 @@ jobs:
         http=$(chamar diagnostico diag.json); echo "Diagnóstico (HTTP $http):"; jq . diag.json || cat diag.json
         sleep 60
         http=$(chamar monitor mon.json); echo "::notice::Coleta (HTTP $http): $(head -c 900 mon.json | tr -d '\n')"
+        sleep 20
+        http=$(chamar conferir conf.json); echo "::notice::Conferência mensal (HTTP $http): $(head -c 900 conf.json | tr -d '\n')"
 
     # Teste dos alertas: só roda com [alerta-teste] na mensagem do commit.
     - name: 🔔 Teste dos alertas (e-mail/WhatsApp)

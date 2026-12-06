@@ -223,6 +223,83 @@ class SincronizadorGrowatt
         return ['dias' => $dias, 'usinas' => count($usinas), 'erros' => $erros];
     }
 
+    /**
+     * Confere a geração diária gravada contra o total mensal da Growatt (ano atual
+     * e anterior). Mês com diferença acima de 2% (mín. 5 kWh) tem os dias buscados
+     * de novo, em janelas de 7 dias, até $maxJanelas por chamada.
+     * Devolve só meses e contagens (o log do deploy é público).
+     */
+    public function conferirMeses(int $maxJanelas = 8): array
+    {
+        $usinas = $this->pdo->query(
+            "SELECT u.id AS usina_id, u.id_externo, u.data_instalacao, i.id, i.url_base, i.chave_credencial
+             FROM usinas u JOIN integracoes i ON i.id = u.integracao_id
+             WHERE u.fabricante = 'growatt' AND u.ativo = 1 AND i.ativo = 1"
+        )->fetchAll();
+        $somas = $this->pdo->prepare(
+            "SELECT DATE_FORMAT(data, '%Y-%m') AS mes, SUM(energia_kwh) FROM geracao_diaria
+             WHERE usina_id = ? AND data BETWEEN ? AND ? GROUP BY mes"
+        );
+        $hoje    = new DateTimeImmutable($this->hoje());
+        $anoAtual = (int) $hoje->format('Y');
+        $r = ['meses_conferidos' => 0, 'meses_refeitos' => [], 'erros' => []];
+        $janelas = 0;
+        foreach ($usinas as $u) {
+            $anoInicio = max($anoAtual - 1, (int) substr((string) ($u['data_instalacao'] ?: $hoje->format('Y-m-d')), 0, 4));
+            for ($ano = $anoInicio; $ano <= $anoAtual; $ano++) {
+                try {
+                    $api = $this->cliente($u)->energiaMensal($u['id_externo'], $ano);
+                } catch (Throwable $e) {
+                    $r['erros'][] = "Usina {$u['usina_id']} $ano: " . $e->getMessage();
+                    continue;
+                }
+                usleep(800000);
+                $somas->execute([$u['usina_id'], "$ano-01-01", "$ano-12-31"]);
+                $banco = array_map('floatval', $somas->fetchAll(PDO::FETCH_KEY_PAIR));
+                foreach (self::mesesDivergentes($api, $banco, $hoje->format('Y-m')) as $mes) {
+                    if ($janelas >= $maxJanelas) {
+                        break 3;
+                    }
+                    $inicio = new DateTimeImmutable("$mes-01");
+                    $fimMes = min($hoje, $inicio->modify('last day of this month'));
+                    while ($inicio <= $fimMes && $janelas < $maxJanelas) {
+                        $fim = min($fimMes, $inicio->modify('+' . (self::DIAS_JANELA - 1) . ' days'));
+                        try {
+                            $this->gravarDias((int) $u['usina_id'], $this->cliente($u)->energiaDiaria(
+                                $u['id_externo'], $inicio->format('Y-m-d'), $fim->format('Y-m-d')));
+                        } catch (Throwable $e) {
+                            $r['erros'][] = "Usina {$u['usina_id']} $mes: " . $e->getMessage();
+                            break;
+                        }
+                        $janelas++;
+                        $inicio = $fim->modify('+1 day');
+                        usleep(800000);
+                    }
+                    $r['meses_refeitos'][] = "usina {$u['usina_id']} $mes";
+                }
+                $r['meses_conferidos'] += count($api);
+            }
+        }
+        return $r;
+    }
+
+    /** Meses em que o total da Growatt e a soma dos dias do banco divergem (função pura). */
+    public static function mesesDivergentes(array $api, array $banco, string $mesAtual): array
+    {
+        $fora = [];
+        foreach ($api as $mes => $kwh) {
+            if ($mes > $mesAtual || $kwh <= 0) {
+                continue;
+            }
+            $dif = abs($kwh - ($banco[$mes] ?? 0.0));
+            if ($dif > max(5.0, 0.02 * $kwh)) {
+                $fora[] = $mes;
+            }
+        }
+        sort($fora);
+        return $fora;
+    }
+
     private function gravarDias(int $usinaId, array $dias): int
     {
         $ins = $this->pdo->prepare(

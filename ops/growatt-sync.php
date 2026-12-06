@@ -7,6 +7,7 @@
  *   ?acao=recentes   busca o que falta desde o último dia gravado (sincronizador de inversores)
  *   ?acao=resumo     só mostra a situação
  *   ?acao=mensal     geração por mês de cada usina (análise de desempenho)
+ *   ?acao=conferir   confere os meses contra o total da Growatt e busca de novo os dias que faltam
  *   ?acao=monitor    alarmes e telemetria dos inversores (monitoramento de segurança)
  *   ?acao=inversores atualiza a lista de inversores agora
  *   ?acao=diagnostico quais rotas de alarme/telemetria a API aceita (só nomes de campos)
@@ -34,6 +35,12 @@ function diagnostico_monitor(array $cfg): array
         $usina = ['usina' => (int) $u['id'], 'device_list' => ['erro' => $r['json']['error_code'] ?? '?',
                   'qtd' => count($devs), 'campos' => array_keys($devs[0] ?? []),
                   'tipos' => array_values(array_unique(array_map(fn ($d) => $d['type'] ?? '?', $devs)))]];
+        usleep(1500000);
+        $m = $api->get('plant/energy', ['plant_id' => $u['id_externo'], 'start_date' => substr($hoje, 0, 4) . '-01',
+                                        'end_date' => substr($hoje, 0, 4) . '-12', 'time_unit' => 'month', 'page' => 1, 'perpage' => 100]);
+        $usina['energia_mensal'] = ['http' => $m['http'], 'erro' => $m['json']['error_code'] ?? '?',
+                                    'qtd' => count($m['json']['data']['energys'] ?? []),
+                                    'campos_item' => array_keys($m['json']['data']['energys'][0] ?? [])];
         foreach (array_slice($devs, 0, 2) as $n => $d) {
             $sn = (string) ($d['device_sn'] ?? '');
             foreach (Growatt::ROTAS as $tipo => $rota) {
@@ -46,6 +53,7 @@ function diagnostico_monitor(array $cfg): array
                     'http' => $x['http'], 'erro' => $x['json']['error_code'] ?? '?',
                     'msg' => mb_substr((string) ($x['json']['error_msg'] ?? ''), 0, 60),
                     'campos' => is_array($dt) ? array_keys($dt) : null,
+                    'tem_ponto' => $tipo === 'tempo_real' && is_array($dt) ? Growatt::pontoTempoReal($dt) !== null : null,
                     'qtd' => is_array($lista) ? count($lista) : null,
                     'campos_item' => $tipo === 'alarmes' && is_array($lista) && $lista ? array_keys($lista[0]) : null,
                 ];
@@ -73,6 +81,7 @@ try {
         )->fetchAll(PDO::FETCH_NUM), 'usinas' => db()->query(
             'SELECT id, potencia_pico_kwp, data_instalacao, energia_total_kwh FROM usinas ORDER BY id'
         )->fetchAll(PDO::FETCH_NUM)],
+        'conferir'    => $s->conferirMeses(),
         'monitor'     => (new MonitorInversores(db(), require __DIR__ . '/../config/config.php'))->executar(),
         'inversores'  => ['inversores' => (new MonitorInversores(db(), require __DIR__ . '/../config/config.php'))->atualizarInversores(true)],
         'diagnostico' => diagnostico_monitor(require __DIR__ . '/../config/config.php'),

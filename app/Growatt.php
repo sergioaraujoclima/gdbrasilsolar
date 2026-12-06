@@ -118,11 +118,61 @@ class Growatt
         return $d['devices'] ?? [];
     }
 
-    /** Rotas de monitoramento (confirmadas pelo diagnóstico do deploy para a linha MAX). */
+    /** Rotas de monitoramento (alarmes e leituras confirmadas pelo diagnóstico do deploy para a linha MAX). */
     public const ROTAS = [
-        'alarmes'  => 'device/inverter/alarm',
-        'leituras' => 'device/inverter/data',
+        'alarmes'    => 'device/inverter/alarm',
+        'leituras'   => 'device/inverter/data',
+        'tempo_real' => 'device/inverter/last_new_data',
     ];
+
+    /**
+     * Última leitura do inversor (tempo real), ou null se a API não tiver.
+     * A resposta pode vir direto em "data" ou dentro de um subobjeto (ex.: "max").
+     */
+    public function ultimaLeitura(string $serie): ?array
+    {
+        $d = $this->dados(self::ROTAS['tempo_real'], ['device_sn' => $serie]);
+        return self::pontoTempoReal($d);
+    }
+
+    /** Acha o ponto com horário dentro da resposta de tempo real (função pura, testável). */
+    public static function pontoTempoReal(array $d): ?array
+    {
+        $temHorario = fn (array $x) => isset($x['time']) || isset($x['calendar']) || isset($x['timeCalendar']);
+        if ($temHorario($d)) {
+            return $d;
+        }
+        foreach ($d as $v) {
+            if (is_array($v) && $temHorario($v)) {
+                return $v;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Energia gerada por mês (kWh) de um ano inteiro. Devolve ['AAAA-MM' => kWh].
+     * Usada para conferir se a geração diária gravada no banco está completa.
+     */
+    public function energiaMensal(string $idUsina, int $ano): array
+    {
+        $d = $this->dados('plant/energy', [
+            'plant_id'   => $idUsina,
+            'start_date' => sprintf('%04d-01', $ano),
+            'end_date'   => sprintf('%04d-12', $ano),
+            'time_unit'  => 'month',
+            'page'       => 1,
+            'perpage'    => 100,
+        ]);
+        $meses = [];
+        foreach ($d['energys'] ?? [] as $item) {
+            $mes = substr((string) ($item['date'] ?? ''), 0, 7);
+            if (preg_match('/^\d{4}-\d{2}$/', $mes) && is_numeric($item['energy'] ?? null)) {
+                $meses[$mes] = (float) $item['energy'];
+            }
+        }
+        return $meses;
+    }
 
     /** Log de alarmes do inversor em um dia (a API exige a data). */
     public function alarmes(string $serie, string $data): array

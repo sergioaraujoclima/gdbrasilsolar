@@ -96,6 +96,31 @@ if ($invGrafico) {
     $s->execute([$invGrafico, $dia, $dia]);
     $quedasDia = $s->fetchAll();
 }
+// Usinas lado a lado no mesmo dia: potência e maior tensão de fase de cada inversor, em intervalos de 5 min.
+// Se a tensão sobe ou a geração cai nas duas ao mesmo tempo, é a rede; se só em uma, é algo local.
+$comparacao = [];
+if (count($ids) > 1) {
+    $marc = implode(',', array_fill(0, count($ids), '?'));
+    $s = db()->prepare(
+        "SELECT inversor_id, momento, potencia_w, GREATEST(COALESCE(tensao_1, 0), COALESCE(tensao_2, 0), COALESCE(tensao_3, 0)) AS v_max
+         FROM inversor_leituras WHERE inversor_id IN ($marc) AND momento >= ? AND momento < ? + INTERVAL 1 DAY ORDER BY momento"
+    );
+    $s->execute([...$ids, $dia, $dia]);
+    foreach ($s as $l) {
+        $t = strtotime($l['momento']);
+        $h = date('H:i', $t - $t % 300);
+        $comparacao[$h][(int) $l['inversor_id']] = [
+            $l['potencia_w'] !== null ? round($l['potencia_w'] / 1000, 2) : null,
+            (float) $l['v_max'] > 50 ? round((float) $l['v_max'], 1) : null,
+        ];
+    }
+    ksort($comparacao);
+    $comInv = array_values(array_filter($ids, fn ($i) => array_filter($comparacao, fn ($p) => isset($p[$i]))));
+    if (count($comInv) < 2) {
+        $comparacao = [];
+    }
+}
+
 $rotuloCategoria = ['rede' => 'Rede da distribuidora', 'cc' => 'Painéis / aterramento', 'interno' => 'Interno do inversor', 'outro' => 'A investigar'];
 $indDia = MonitorInversores::indicadoresTensao($leituras);
 
@@ -325,6 +350,16 @@ painel_inicio('Segurança e alertas', 'monitoramento');
   <?php endif; ?>
 </div>
 
+<?php if ($comparacao): ?>
+<h2>Usinas lado a lado em <?= data_br($dia) ?></h2>
+<div class="bloco">
+  <div class="grafico"><canvas id="grafico-comparacao" role="img" aria-label="Potência e maior tensão de fase de cada usina ao longo do dia, no mesmo gráfico."></canvas></div>
+  <p class="nota">Linha cheia: potência (kW). Linha tracejada: maior tensão entre as fases (V), medida pelo inversor.
+    Se a tensão sobe ou a geração cai nas usinas ao mesmo tempo, o problema é da rede da Neoenergia; se acontece só em uma, aponta para algo local
+    (partida da bomba, banco de capacitor, quadro). A tensão medida pelo inversor sobe um pouco quando ele injeta mais.</p>
+</div>
+<?php endif; ?>
+
 <h2>Resumo por dia</h2>
 <div class="bloco rolagem">
 <?php if (!$diario): ?>
@@ -392,8 +427,49 @@ painel_inicio('Segurança e alertas', 'monitoramento');
 <?php endif; ?>
 </div>
 
-<?php if ($leituras): ?>
+<?php if ($leituras || $comparacao): ?>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<?php endif; ?>
+<?php if ($comparacao): ?>
+<script>
+(function () {
+  if (!window.Chart) { return; }
+  var P = <?= json_encode($comparacao) ?>;
+  var inv = <?= json_encode(array_map(fn ($i) => ['id' => $i, 'nome' => $porId[$i]['usina'],
+      'cor' => CORES_USINAS[array_search($i, $ids, true) % count(CORES_USINAS)]], $comInv)) ?>;
+  var horas = Object.keys(P);
+  var nf = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
+  var ds = [];
+  inv.forEach(function (v) {
+    var serie = function (k) { return horas.map(function (h) { return P[h][v.id] ? P[h][v.id][k] : null; }); };
+    ds.push({ label: v.nome + ' (kW)', data: serie(0), yAxisID: 'kw', borderColor: v.cor, borderWidth: 2, pointRadius: 0, tension: 0.2, spanGaps: true });
+    ds.push({ label: v.nome + ' (V)', data: serie(1), yAxisID: 'v', borderColor: v.cor, borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, tension: 0.2, spanGaps: true });
+  });
+  ds.push({ label: 'Inversor desliga: 418 V', data: horas.map(function () { return 418; }), yAxisID: 'v',
+            borderColor: '#c62828', borderWidth: 1, borderDash: [2, 3], pointRadius: 0 });
+  Chart.defaults.font.family = 'Figtree, "Segoe UI", sans-serif';
+  Chart.defaults.color = '#4a5b6b';
+  new Chart(document.getElementById('grafico-comparacao'), {
+    type: 'line',
+    data: { labels: horas, datasets: ds },
+    options: {
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { position: 'top', align: 'start', labels: { boxWidth: 14, boxHeight: 14 } },
+        tooltip: { callbacks: { label: function (c) { return c.dataset.label + ': ' + nf.format(c.parsed.y); } } }
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 14 } },
+        kw: { position: 'left', beginAtZero: true, title: { display: true, text: 'kW' } },
+        v: { position: 'right', grid: { display: false }, title: { display: true, text: 'V' }, suggestedMin: 340, suggestedMax: 425 }
+      }
+    }
+  });
+})();
+</script>
+<?php endif; ?>
+<?php if ($leituras): ?>
 <script>
 (function () {
   if (!window.Chart) { return; }
