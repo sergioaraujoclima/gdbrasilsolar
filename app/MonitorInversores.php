@@ -99,6 +99,25 @@ class MonitorInversores
             $api   = $this->cliente($v);
             $serie = $v['numero_serie'];
 
+            // Tempo real: última leitura do inversor. Mantém o status e a última comunicação
+            // em dia mesmo quando o histórico do dia falha ou ainda não trouxe o ponto mais novo.
+            try {
+                $agora = $api->ultimaLeitura($serie);
+                $l = $agora ? self::normalizarLeitura($agora) : null;
+                if ($l && substr($l['momento'], 0, 10) === $this->hoje()) {
+                    $r['leituras'] += $this->gravarLeituras((int) $v['id'], [$l]);
+                    $this->pdo->prepare('UPDATE inversores SET status_atual = ?, ultima_comunicacao = ? WHERE id = ?')->execute([
+                        json_encode(['time' => $l['momento'], 'status' => $l['status'],
+                                     'warnCode' => $l['codigo_aviso'], 'faultType' => $l['codigo_falha'], 'origem' => 'tempo_real']),
+                        $l['momento'], $v['id'],
+                    ]);
+                }
+            } catch (Throwable $e) {
+                // não marca o inversor com erro: o histórico do dia continua sendo a fonte principal
+                $r['erros'][] = "$serie tempo real: " . $e->getMessage();
+            }
+            usleep(1000000);
+
             // Hoje sempre; os 3 dias anteriores só se ainda não estiverem completos
             // (cobre os períodos em que ninguém abriu o painel). Os dias refeitos
             // têm os eventos de análise recalculados.
@@ -122,7 +141,9 @@ class MonitorInversores
                     $pontos   = $api->leiturasDoDia($serie, $dia);
                     $leituras = array_values(array_filter(array_map([self::class, 'normalizarLeitura'], $pontos)));
                     $r['leituras'] += $this->gravarLeituras((int) $v['id'], $leituras);
-                    if ($pontos) {
+                    $atual = json_decode((string) $this->pdo->query('SELECT status_atual FROM inversores WHERE id = ' . (int) $v['id'])->fetchColumn(), true) ?: [];
+                    $ultHist = $pontos ? self::momento(end($pontos)['time'] ?? end($pontos)['calendar'] ?? null) : null;
+                    if ($pontos && (!isset($atual['time']) || ($ultHist && $ultHist >= $atual['time']))) {
                         $ult = end($pontos);
                         $this->pdo->prepare('UPDATE inversores SET status_atual = ? WHERE id = ?')->execute([json_encode([
                             'time' => $ult['time'] ?? null, 'status' => $ult['status'] ?? null,

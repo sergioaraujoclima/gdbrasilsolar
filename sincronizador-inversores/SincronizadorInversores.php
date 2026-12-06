@@ -63,6 +63,18 @@ class SincronizadorInversores
                 $r = ['dias' => 0, 'usinas' => 0, 'erros' => [$e->getMessage()]];
             }
 
+            // Uma vez por dia, depois das 18h: confere os meses contra o total da Growatt e completa dias faltando
+            $marca = dirname(self::TRAVA) . '/conferencia-mensal.txt';
+            $agoraLocal = new DateTime('now', new DateTimeZone('America/Sao_Paulo'));
+            if ($origem !== 'deploy' && $agoraLocal->format('H') >= '18' && @file_get_contents($marca) !== $agoraLocal->format('Y-m-d')) {
+                try {
+                    $r['conferencia'] = (new SincronizadorGrowatt($this->pdo, $this->cfg))->conferirMeses();
+                    file_put_contents($marca, $agoraLocal->format('Y-m-d'));
+                } catch (Throwable $e) {
+                    $r['erros'][] = 'conferência mensal: ' . $e->getMessage();
+                }
+            }
+
             // Monitoramento de segurança: alarmes e telemetria dos inversores.
             // No deploy fica de fora (tem passo próprio) para a chamada não passar do tempo da hospedagem.
             $m = ['inversores' => 0, 'eventos' => 0, 'leituras' => 0, 'erros' => []];
