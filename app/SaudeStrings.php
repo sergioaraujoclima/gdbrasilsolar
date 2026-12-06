@@ -7,7 +7,7 @@
  *   aberta   corrente perto de zero enquanto as outras geram (conector, cabo, fusível de string)
  *   fraca    corrente bem abaixo das outras (sujeira, sombra, placa danificada)
  *   atencao  um pouco abaixo das outras
- * Tensão de uma MPPT bem abaixo das outras sugere placa em curto/bypass naquela série.
+ * Tensão de uma entrada (MPPT) que cai frente ao próprio histórico sugere placa em curto/bypass naquela série.
  *
  * Tudo aqui é função pura (sem banco), para testar e reusar no painel e nos alertas.
  */
@@ -19,7 +19,10 @@ class SaudeStrings
     public const ABERTA_A = 0.2;
     public const FRACA = 0.85;
     public const ATENCAO = 0.92;
-    public const TENSAO_BAIXA = 0.94;
+    /** Queda da tensão relativa de uma entrada frente ao próprio histórico (1 placa em 16–20 ≈ 5–6%). */
+    public const TENSAO_QUEDA = 0.96;
+    /** Tensão de operação típica de uma placa de 550 W com sol e calor (V), para estimar placas por string. */
+    public const VMP_PLACA = 37.8;
     /** Minutos sem corrente com sol para considerar a string aberta. */
     public const ABERTA_MIN = 60;
     public const JANELA = ['10:00', '14:30'];
@@ -178,8 +181,9 @@ class SaudeStrings
         }
         $geral = self::mediana($medM);
         foreach ($medM as $m => $v) {
-            $r['mppt'][$m] = ['tensao' => $v, 'relacao' => $geral ? $v / $geral : null,
-                              'baixa' => $geral && $v / $geral < self::TENSAO_BAIXA];
+            // relação com as outras entradas; strings de tamanhos diferentes por projeto dão relações
+            // diferentes, então o que indica placa ruim é essa relação CAIR frente ao histórico (marcarQueda)
+            $r['mppt'][$m] = ['tensao' => $v, 'relacao' => $geral ? $v / $geral : null, 'baixa' => false, 'queda' => null];
         }
         ksort($r['mppt']);
         return $r;
@@ -199,6 +203,45 @@ class SaudeStrings
         return self::emUso(array_map(fn ($j) => json_decode((string) $j, true) ?: [], $s->fetchAll(PDO::FETCH_COLUMN)));
     }
 
+    /**
+     * Relação de tensão de cada entrada com as demais nos 14 dias anteriores (meio do dia).
+     * Devolve [mppt => relação mediana], só com 3 dias ou mais de dados.
+     */
+    public static function relacaoHistorica(PDO $pdo, int $inversorId, string $dia): array
+    {
+        $s = $pdo->prepare(
+            "SELECT DATE(momento) AS d, pv FROM inversor_leituras WHERE inversor_id = ? AND pv IS NOT NULL
+               AND momento >= ? - INTERVAL 14 DAY AND momento < ?
+               AND TIME(momento) BETWEEN '10:00:00' AND '14:30:00'"
+        );
+        $s->execute([$inversorId, $dia, $dia]);
+        $rel = $dias = [];
+        foreach ($s as $l) {
+            $pv = json_decode((string) $l['pv'], true) ?: [];
+            $v = [];
+            foreach ($pv['m'] ?? [] as $m => [$t, $i]) {
+                if ($t > 0 && $i > 0.5) {
+                    $v[(int) $m] = $t;
+                }
+            }
+            $med = count($v) >= 2 ? self::mediana($v) : null;
+            if (!$med) {
+                continue;
+            }
+            foreach ($v as $m => $t) {
+                $rel[$m][] = $t / $med;
+                $dias[$m][$l['d']] = true;
+            }
+        }
+        $r = [];
+        foreach ($rel as $m => $x) {
+            if (count($dias[$m]) >= 3) {
+                $r[$m] = self::mediana($x);
+            }
+        }
+        return $r;
+    }
+
     /** Pontos do dia com o lado CC decodificado: [['momento', 'pv', 'isolamento', 'potencia_w'], ...]. */
     public static function pontosDoDia(PDO $pdo, int $inversorId, string $dia): array
     {
@@ -211,6 +254,50 @@ class SaudeStrings
         foreach ($s as $l) {
             $l['pv'] = $l['pv'] ? (json_decode($l['pv'], true) ?: null) : null;
             $r[] = $l;
+        }
+        return $r;
+    }
+
+    /** Aplica a comparação com o histórico ao resultado de dia()['mppt']. */
+    public static function marcarQueda(array $mppt, array $base): array
+    {
+        foreach ($mppt as $m => &$x) {
+            if ($x['relacao'] !== null && !empty($base[$m])) {
+                $q = $x['relacao'] / $base[$m];
+                $x['queda'] = $q;
+                $x['baixa'] = $q < self::TENSAO_QUEDA;
+            }
+        }
+        return $mppt;
+    }
+
+    /**
+     * Placas por string de cada entrada, proporcional à tensão de trabalho.
+     * Strings em paralelo na mesma entrada têm o mesmo número de placas.
+     * Com o total de placas (ou o tamanho da maior string cadastrado) a proporção fecha;
+     * sem nenhum dos dois, divide pela tensão típica de uma placa.
+     */
+    public static function modulosPorMppt(array $tensoes, array $stringsPorMppt, ?int $total, ?int $maiorCadastrada): array
+    {
+        $tensoes = array_filter($tensoes, fn ($v) => $v > 0);
+        if (!$tensoes) {
+            return [];
+        }
+        $r = [];
+        $vMax = max($tensoes);
+        $soma = 0.0;
+        foreach ($tensoes as $m => $v) {
+            $soma += $v * ($stringsPorMppt[$m] ?? 1);
+        }
+        foreach ($tensoes as $m => $v) {
+            if ($maiorCadastrada) {
+                $n = $maiorCadastrada * $v / $vMax;
+            } elseif ($total) {
+                $n = $total * $v / $soma;
+            } else {
+                $n = $v / self::VMP_PLACA;
+            }
+            $r[$m] = max(1, (int) round($n));
         }
         return $r;
     }

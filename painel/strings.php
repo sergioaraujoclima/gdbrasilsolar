@@ -57,6 +57,8 @@ if ($inv) {
     $pontos = SaudeStrings::pontosDoDia($pdo, $invId, $dia);
     $uso    = SaudeStrings::emUsoNoBanco($pdo, $invId, $dia);
     $diag   = SaudeStrings::dia($pontos, $uso);
+    $base   = SaudeStrings::relacaoHistorica($pdo, $invId, $dia);
+    $diag['mppt'] = SaudeStrings::marcarQueda($diag['mppt'], $base);
     foreach (array_reverse($pontos) as $p) {
         if ($p['pv']) {
             $ultimo = $p;
@@ -75,12 +77,21 @@ $estados = [];
 foreach ($uso as $sn) {
     $estados[$sn] = $modo === 'agora' ? $agora[$sn]['estado'] : ($diag['strings'][$sn]['estado'] ?? 'sem_dados');
 }
-$modulos = $inv ? SaudeStrings::modulosPorString($inv['modulos_por_string'] ? (int) $inv['modulos_por_string'] : null,
-                                                  $inv['potencia_pico_kwp'] ? (float) $inv['potencia_pico_kwp'] : null, count($uso)) : null;
 $porMppt = [];
 foreach ($uso as $sn) {
     $porMppt[SaudeStrings::mpptDaString($sn)][] = $sn;
 }
+// Placas por string de cada entrada, pela tensão de trabalho (strings de tamanhos diferentes por projeto)
+$tensoes = array_map(fn ($x) => $x['tensao'], $diag['mppt'] ?? []);
+if (!$tensoes && $ultimo) {
+    $tensoes = array_map(fn ($x) => $x[0], $ultimo['pv']['m'] ?? []);
+}
+$tensoes = array_intersect_key($tensoes, $porMppt);
+$totalPlacas = $inv && $inv['potencia_pico_kwp'] ? (int) round($inv['potencia_pico_kwp'] * 1000 / SaudeStrings::MODULO_WP) : null;
+$modulosMppt = $inv ? SaudeStrings::modulosPorMppt($tensoes, array_map('count', $porMppt), $totalPlacas,
+                                                    $inv['modulos_por_string'] ? (int) $inv['modulos_por_string'] : null) : [];
+$tamanhos = array_values(array_unique($modulosMppt));
+sort($tamanhos);
 $isoDia = array_values(array_filter(array_map(fn ($p) => $p['isolamento'] !== null ? (float) $p['isolamento'] : null, $pontos), fn ($x) => $x !== null));
 $problemas = array_filter($estados, fn ($e) => in_array($e, ['aberta', 'fraca'], true));
 
@@ -116,8 +127,9 @@ painel_inicio('Placas e strings', 'strings');
   </div>
   <div class="indicador">
     <div class="rotulo">Placas por string</div>
-    <div class="valor"><?= $modulos ?? '–' ?></div>
-    <div class="nota"><?= $inv['modulos_por_string'] ? 'Cadastrado' : 'Estimado pela potência da usina (placas de ' . SaudeStrings::MODULO_WP . ' W)' ?></div>
+    <div class="valor"><?= $tamanhos ? implode(' e ', $tamanhos) : '–' ?></div>
+    <div class="nota"><?= $inv['modulos_por_string'] ? 'Pela maior string cadastrada e a tensão de cada entrada'
+        : ($totalPlacas ? "Estimado pela tensão de cada entrada e o total de $totalPlacas placas" : 'Estimado pela tensão de cada entrada') ?></div>
   </div>
   <div class="indicador">
     <div class="rotulo">Isolamento CC</div>
@@ -147,14 +159,14 @@ painel_inicio('Placas e strings', 'strings');
         <div class="fileira estado-<?= $e ?>" title="<?= e($rotulo[$e][1]) ?>">
           <div class="fileira-rotulo">String <?= $sn ?></div>
           <div class="placas" aria-label="String <?= $sn ?>: <?= e($rotulo[$e][0]) ?>">
-            <?php for ($k = 0; $k < ($modulos ?? 12); $k++): ?><span class="placa"></span><?php endfor; ?>
+            <?php for ($k = 0; $k < ($modulosMppt[$m] ?? 12); $k++): ?><span class="placa"></span><?php endfor; ?>
           </div>
           <div class="fileira-valor"><?= $modo === 'agora' && $ia !== null ? num($ia, 1) . ' A' : '' ?>
             <?= $rel !== null ? '<small>' . num($rel * 100, 0) . '%</small>' : '' ?><br><span class="fileira-estado"><?= e($rotulo[$e][0]) ?></span></div>
         </div>
       <?php endforeach; ?>
-      <?php if ($md && $md['baixa']): ?><p class="nota nota-erro">Tensão desta entrada <?= num((1 - $md['relacao']) * 100, 0) ?>% abaixo das outras:
-        pode haver placa em curto/bypass ou uma placa a menos nesta série.</p><?php endif; ?>
+      <?php if ($md && $md['baixa']): ?><p class="nota nota-erro">A tensão desta entrada caiu <?= num((1 - $md['queda']) * 100, 0) ?>% em relação aos últimos dias
+        (comparada com as outras entradas): pode haver placa em curto ou com diodo de bypass atuando nesta série.</p><?php endif; ?>
     </div>
   <?php endforeach; ?>
   </div>
@@ -165,7 +177,9 @@ painel_inicio('Placas e strings', 'strings');
   </ul>
   <p class="nota">% = corrente da string comparada com a mediana das strings do inversor no mesmo instante. Strings da mesma entrada (PV) ficam em paralelo,
     com a mesma tensão. A divisão das strings por entrada segue o padrão da linha MAX (strings 1 e 2 na PV1, 3 e 4 na PV2…); confirme no quadro.
-    O número de placas desenhadas é <?= $inv['modulos_por_string'] ? 'o cadastrado' : 'estimado' ?>.</p>
+    O número de placas desenhadas é estimado pela tensão de cada entrada.
+    <?= $base ? 'A tensão de cada entrada é comparada com o histórico dela nos últimos 14 dias.'
+        : 'A comparação da tensão de cada entrada com o próprio histórico começa quando houver 3 dias de dados.' ?></p>
 </div>
 
 <h2>Strings no dia</h2>
@@ -197,10 +211,10 @@ painel_inicio('Placas e strings', 'strings');
 <div class="bloco">
   <form method="post" class="visoes" style="margin:0">
     <?= csrf_campo() ?>
-    <?= campo('modulos_por_string', 'Placas por string', $inv['modulos_por_string'] ?? '', 'number', 'min="1" max="40"') ?>
+    <?= campo('modulos_por_string', 'Placas na maior string', $inv['modulos_por_string'] ?? '', 'number', 'min="1" max="40"') ?>
     <button class="botao botao-claro botao-p">Gravar</button>
   </form>
-  <p class="nota">Usado só para o desenho. Ex.: 204 placas em 12 strings = 17 por string. Deixe em branco para estimar pela potência da usina.</p>
+  <p class="nota">Usado só para o desenho. As strings menores são calculadas pela tensão de cada entrada. Deixe em branco para estimar.</p>
 </div>
 
 <?php
