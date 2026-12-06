@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/SaudeStrings.php';
 /**
  * Alertas graves por e-mail/WhatsApp, avaliados depois de cada coleta.
  *
@@ -7,6 +8,7 @@
  *   SEM_DADOS   nenhuma leitura nova há mais de 90 min em horário de sol (inversor, datalogger ou internet)
  *   FALHA       o inversor informou falha (código de falha) por 15 min ou mais, ou ainda ativa
  *   FALTA_FASE  uma fase caiu muito abaixo das outras (possível elo aberto)
+ *   STRING      string sem corrente por 60 min ou mais com sol, enquanto as outras geram
  *   TENSAO      tensão no limite em que o inversor desliga (80%/110% da nominal, NBR 16149: 304/418 V em 380 V)
  *   FREQUENCIA  frequência na faixa em que o inversor desliga (abaixo de 57,5 Hz ou acima de 62 Hz)
  * Quedas curtas que voltam sozinhas, desequilíbrio leve, avisos e tensão fora da faixa do PRODIST
@@ -99,7 +101,27 @@ class Alertas
                 }
             }
 
-            // 2) Eventos graves das últimas 3 horas
+            // 2) String sem corrente com sol (conector, cabo ou fusível de string): uma vez por string por dia
+            if ($hora >= '10:00' && $hora <= '16:30') {
+                $uso = SaudeStrings::emUsoNoBanco($this->pdo, $id, $hoje);
+                if (count($uso) >= 2) {
+                    $diag = SaudeStrings::dia(SaudeStrings::pontosDoDia($this->pdo, $id, $hoje), $uso);
+                    foreach ($diag['strings'] as $sn => $x) {
+                        if ($x['estado'] !== 'aberta') {
+                            continue;
+                        }
+                        $mppt = SaudeStrings::mpptDaString($sn);
+                        if ($this->abrir($id, 'STRING', "S$sn|$hoje", "{$v['usina']}: string $sn sem corrente",
+                                "A string $sn (provável MPPT $mppt / PV$mppt no app) do inversor {$v['numero_serie']} ficou cerca de {$x['min_aberta']} min sem corrente hoje, "
+                                . "enquanto as outras geravam.\nCausas comuns: conector MC4 solto ou queimado, cabo rompido ou fusível de string. "
+                                . "É perda de geração e, se for conector, risco de aquecimento. Peça para o eletricista verificar essa string.", $v, $r, true)) {
+                            $r['enviados']++;
+                        }
+                    }
+                }
+            }
+
+            // 3) Eventos graves das últimas 3 horas
             $sp = $this->pdo->prepare("SELECT chave FROM alertas WHERE inversor_id = ? AND tipo = 'PARADA' AND aberto_em >= ?");
             $sp->execute([$id, $hoje]);
             $paradas = $sp->fetchAll(PDO::FETCH_COLUMN);

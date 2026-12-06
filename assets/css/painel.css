@@ -138,3 +138,35 @@ tr.cancelada td.economia { color: var(--tinta-2); font-weight: 400; }
 .etiqueta-cat-outro { background: #eef1f4; color: var(--tinta-2); }
 td.fora { color: #8c1d18; font-weight: 600; }
 tr.detalhe td { border-top: none; padding-top: 0; color: var(--tinta-2); white-space: normal; }
+
+/* Placas e strings: cada fileira é uma string, cada retângulo uma placa */
+.arranjo { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 1rem; }
+.mppt { border: 1px solid var(--linha); border-radius: 12px; padding: 0.8rem 0.9rem; background: #fafbfc; }
+.mppt-baixa { border-color: #e0a19b; background: #fff8f7; }
+.mppt-titulo { font: 600 0.95rem var(--titulo); display: flex; align-items: baseline; gap: 0.4rem; margin-bottom: 0.5rem; }
+.mppt-titulo small { color: var(--tinta-2); font-weight: 500; }
+.mppt-titulo span { margin-left: auto; font: 500 0.88rem var(--texto, inherit); color: var(--tinta-2); font-variant-numeric: tabular-nums; }
+.fileira { display: grid; grid-template-columns: 4.6rem 1fr 6.2rem; align-items: center; gap: 0.6rem; padding: 0.35rem 0; }
+.fileira + .fileira { border-top: 1px dashed var(--linha); }
+.fileira-rotulo { font-size: 0.88rem; font-weight: 600; }
+.fileira-valor { text-align: right; font-size: 0.9rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.fileira-valor small { font-weight: 500; color: var(--tinta-2); margin-left: 0.25rem; }
+.fileira-estado { font-size: 0.78rem; font-weight: 500; color: var(--tinta-2); }
+.placas { display: flex; flex-wrap: wrap; gap: 2px; }
+.placa { --c: #9aa5b1; display: inline-block; width: 12px; height: 20px; border-radius: 2px; background-color: var(--c);
+  background-image: linear-gradient(rgba(255,255,255,.28) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.28) 1px, transparent 1px);
+  background-size: 6px 5px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.18); }
+.estado-ok .placa { --c: #1d4f91; }
+.estado-atencao .placa { --c: #5b7fb0; box-shadow: inset 0 0 0 2px #f4b400; }
+.estado-fraca .placa { --c: #e0a100; }
+.estado-aberta .placa { --c: #c62828; }
+.estado-sem_sol .placa, .estado-sem_dados .placa { --c: #b8c1cc; }
+.estado-aberta .fileira-estado, .estado-fraca .fileira-estado { color: #8c1d18; font-weight: 600; }
+.legenda-placas { display: flex; flex-wrap: wrap; gap: 1rem; list-style: none; padding: 0; margin: 0.9rem 0 0; font-size: 0.86rem; color: var(--tinta-2); }
+.legenda-placas li { display: flex; align-items: center; gap: 0.4rem; }
+.etiqueta-placa.estado-ok { background: var(--ceu); color: var(--noite); }
+.etiqueta-placa.estado-atencao { background: #fff6d6; color: #7a4b00; }
+.etiqueta-placa.estado-fraca { background: #fff0cc; color: #7a4b00; }
+.etiqueta-placa.estado-aberta { background: #fbe9e7; color: #8c1d18; }
+.etiqueta-placa.estado-sem_sol, .etiqueta-placa.estado-sem_dados { background: #eef1f4; color: var(--tinta-2); }
+@media (max-width: 520px) { .arranjo { grid-template-columns: 1fr; } .fileira { grid-template-columns: 3.8rem 1fr 5rem; } .placa { width: 11px; height: 18px; } }
