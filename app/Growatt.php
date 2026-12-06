@@ -55,6 +55,11 @@ class Growatt
     public function dados(string $caminho, array $parametros = []): array
     {
         $r = $this->get($caminho, $parametros);
+        if (($r['json']['error_code'] ?? null) === 10012) {
+            // "error_frequently_access": a API pede intervalo entre chamadas; tenta mais uma vez
+            usleep(3000000);
+            $r = $this->get($caminho, $parametros);
+        }
         $j = $r['json'];
         if ($r['http'] !== 200 || !is_array($j) || ($j['error_code'] ?? null) !== 0) {
             $codigo = is_array($j) ? ($j['error_code'] ?? '?') : '?';
@@ -158,8 +163,8 @@ class Growatt
     {
         $d = $this->dados('plant/energy', [
             'plant_id'   => $idUsina,
-            'start_date' => sprintf('%04d-01', $ano),
-            'end_date'   => sprintf('%04d-12', $ano),
+            'start_date' => sprintf('%04d-01-01', $ano), // a API recusa AAAA-MM (erro 10004)
+            'end_date'   => sprintf('%04d-12-31', $ano),
             'time_unit'  => 'month',
             'page'       => 1,
             'perpage'    => 100,
