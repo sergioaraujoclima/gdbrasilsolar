@@ -36,8 +36,8 @@ function diagnostico_monitor(array $cfg): array
                   'qtd' => count($devs), 'campos' => array_keys($devs[0] ?? []),
                   'tipos' => array_values(array_unique(array_map(fn ($d) => $d['type'] ?? '?', $devs)))]];
         usleep(1500000);
-        $m = $api->get('plant/energy', ['plant_id' => $u['id_externo'], 'start_date' => substr($hoje, 0, 4) . '-01',
-                                        'end_date' => substr($hoje, 0, 4) . '-12', 'time_unit' => 'month', 'page' => 1, 'perpage' => 100]);
+        $m = $api->get('plant/energy', ['plant_id' => $u['id_externo'], 'start_date' => substr($hoje, 0, 4) . '-01-01',
+                                        'end_date' => substr($hoje, 0, 4) . '-12-31', 'time_unit' => 'month', 'page' => 1, 'perpage' => 100]);
         $usina['energia_mensal'] = ['http' => $m['http'], 'erro' => $m['json']['error_code'] ?? '?',
                                     'qtd' => count($m['json']['data']['energys'] ?? []),
                                     'campos_item' => array_keys($m['json']['data']['energys'][0] ?? [])];

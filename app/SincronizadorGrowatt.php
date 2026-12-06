@@ -253,7 +253,7 @@ class SincronizadorGrowatt
                     $r['erros'][] = "Usina {$u['usina_id']} $ano: " . $e->getMessage();
                     continue;
                 }
-                usleep(800000);
+                usleep(2000000);
                 $somas->execute([$u['usina_id'], "$ano-01-01", "$ano-12-31"]);
                 $banco = array_map('floatval', $somas->fetchAll(PDO::FETCH_KEY_PAIR));
                 foreach (self::mesesDivergentes($api, $banco, $hoje->format('Y-m')) as $mes) {
