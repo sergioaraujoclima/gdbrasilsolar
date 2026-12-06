@@ -242,8 +242,13 @@ class SincronizadorGrowatt
         );
         $hoje    = new DateTimeImmutable($this->hoje());
         $anoAtual = (int) $hoje->format('Y');
-        $r = ['meses_conferidos' => 0, 'meses_refeitos' => [], 'erros' => []];
+        $r = ['meses_conferidos' => 0, 'meses_refeitos' => [], 'meses_ja_refeitos' => [], 'erros' => []];
         $janelas = 0;
+        // Meses já refeitos nos últimos 30 dias: se a diferença continua, é do próprio total
+        // mensal da Growatt (não falta dia no banco). Não busca de novo todo dia.
+        $arqRefeitos = __DIR__ . '/../storage/conferencia-refeitos.json';
+        $refeitos = array_filter(json_decode((string) @file_get_contents($arqRefeitos), true) ?: [],
+            fn ($quando) => $quando >= $hoje->modify('-30 days')->format('Y-m-d'));
         foreach ($usinas as $u) {
             $anoInicio = max($anoAtual - 1, (int) substr((string) ($u['data_instalacao'] ?: $hoje->format('Y-m-d')), 0, 4));
             for ($ano = $anoInicio; $ano <= $anoAtual; $ano++) {
@@ -257,9 +262,15 @@ class SincronizadorGrowatt
                 $somas->execute([$u['usina_id'], "$ano-01-01", "$ano-12-31"]);
                 $banco = array_map('floatval', $somas->fetchAll(PDO::FETCH_KEY_PAIR));
                 foreach (self::mesesDivergentes($api, $banco, $hoje->format('Y-m')) as $mes) {
+                    $chave = "{$u['usina_id']}|$mes";
+                    if (isset($refeitos[$chave]) && $mes !== $hoje->format('Y-m')) {
+                        $r['meses_ja_refeitos'][] = "usina {$u['usina_id']} $mes";
+                        continue;
+                    }
                     if ($janelas >= $maxJanelas) {
                         break 3;
                     }
+                    $refeitos[$chave] = $hoje->format('Y-m-d');
                     $inicio = new DateTimeImmutable("$mes-01");
                     $fimMes = min($hoje, $inicio->modify('last day of this month'));
                     while ($inicio <= $fimMes && $janelas < $maxJanelas) {
@@ -280,6 +291,8 @@ class SincronizadorGrowatt
                 $r['meses_conferidos'] += count($api);
             }
         }
+        @mkdir(dirname($arqRefeitos), 0775, true);
+        @file_put_contents($arqRefeitos, json_encode($refeitos));
         return $r;
     }
 
